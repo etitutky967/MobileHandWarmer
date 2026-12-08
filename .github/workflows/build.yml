@@ -2,7 +2,11 @@ name: APK derle
 
 on:
   push:
+    branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -21,3 +25,17 @@ jobs:
         with:
           name: SomineIsitici-apk
           path: app/build/outputs/apk/release/*.apk
+      - name: APK'yı apk dalına ve Release'e koy
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk SomineIsitici.apk
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git checkout --orphan apk
+          git rm -rq --cached .
+          git add -f SomineIsitici.apk
+          git commit -qm "APK ${GITHUB_SHA::7}"
+          git push -f origin apk
+          gh release delete latest -y --cleanup-tag || true
+          gh release create latest SomineIsitici.apk -t "Şömine Isıtıcı" -n "Son derleme" --target "$GITHUB_SHA"
