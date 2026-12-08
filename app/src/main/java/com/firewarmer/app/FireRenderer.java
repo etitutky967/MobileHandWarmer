@@ -38,6 +38,7 @@ public class FireRenderer implements GLSurfaceView.Renderer {
             "void main(){\n" +
             "  vec2 uv = vUv; float aspect = uRes.x/uRes.y;\n" +
             "  vec2 p = vec2((uv.x-0.5)*aspect, uv.y);\n" +
+            "  p.x += 0.08*sin(uTime*0.031); p.y += 0.03*sin(uTime*0.023);\n" +
             "  float t = uTime;\n" +
             "  vec2 q = vec2(p.x*3.0, p.y*2.0 - t*1.6);\n" +
             "  float n = fbm(q + fbm(q*1.5 + vec2(0.0,-t*0.8)));\n" +
@@ -46,11 +47,10 @@ public class FireRenderer implements GLSurfaceView.Renderer {
             "  float heat = shape * (1.25 - p.y*1.35) * (n*1.6);\n" +
             "  heat = clamp(heat, 0.0, 1.5);\n" +
             "  vec3 col = vec3(1.6,0.55,0.12)*heat + vec3(1.0,0.9,0.5)*pow(heat,4.0)*0.6;\n" +
-            "  float logs = smoothstep(0.12,0.0,abs(p.y-0.06)) * smoothstep(0.75,0.3,abs(p.x));\n" +
-            "  col = mix(col, vec3(0.18,0.08,0.03)+col*0.6, logs*0.7);\n" +
+
             "  float ember = step(0.985, hash(floor(vec2(p.x*60.0, p.y*60.0 - t*25.0)))) * smoothstep(0.9,0.2,p.y) * shape;\n" +
             "  col += vec3(1.0,0.5,0.1)*ember;\n" +
-            "  col += vec3(0.06,0.02,0.0)*(1.0-uv.y);\n" +
+            "  col *= 0.85;\n" +
             "  gl_FragColor = vec4(col,1.0);\n" +
             "}";
 

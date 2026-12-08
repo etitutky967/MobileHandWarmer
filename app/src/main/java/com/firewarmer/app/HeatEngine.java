@@ -19,7 +19,7 @@ public class HeatEngine {
 
     private Thread[] workers;
     private volatile boolean running = false;
-    private volatile int level = 70;        // kullanıcının istediği yüzde
+    private volatile int level = 90;        // kullanıcının istediği yüzde
     private volatile float safetyScale = 1f; // sıcaklık korumasının çarpanı (0..1)
 
     // JIT'in hesabı "işe yaramaz" diye silmesini engellemek için sonucu buraya yazıyoruz.
@@ -50,7 +50,7 @@ public class HeatEngine {
         for (int i = 0; i < cores; i++) {
             final int seed = i + 1;
             workers[i] = new Thread(() -> work(seed), "heat-" + i);
-            workers[i].setPriority(Thread.NORM_PRIORITY);
+            workers[i].setPriority(Thread.MAX_PRIORITY);
             workers[i].start();
         }
     }

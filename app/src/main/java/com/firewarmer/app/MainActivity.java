@@ -1,20 +1,19 @@
 package com.firewarmer.app;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
-import android.content.IntentFilter;
-import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.opengl.GLSurfaceView;
-import android.os.BatteryManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
-import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -22,18 +21,18 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.VideoView;
 
+/**
+ * Sadece arayüz: ateşi gösterir ve HeatService'i başlatır/durdurur.
+ * Isıtma servis içinde çalıştığı için uygulama kapansa veya ekran kapansa da sürer.
+ * Ekran parlaklığına dokunulmaz; ekran normal zaman aşımıyla kapanabilir.
+ */
 public class MainActivity extends Activity {
-
-    // --- Güvenlik sınırları (pil sıcaklığı, °C) ---
-    // Lityum-iyon piller ~45 °C üstünde hızlı yaşlanır, 60 °C civarı tehlikelidir.
-    private static final float SOFT_LIMIT = 40f; // buradan sonra yük kademeli düşer
-    private static final float HARD_LIMIT = 45f; // burada tamamen durur
-    private static final int MIN_BATTERY = 15;   // şarjda değilse bu yüzdenin altında durur
 
     private static final int REQ_VIDEO = 42;
     private static final String PREF_VIDEO = "video_uri";
+    private static final String PREF_LEVEL = "level";
+    private static final long PANEL_HIDE_MS = 8000; // AMOLED: sabit panel ekranda kalmasın
 
-    private final HeatEngine engine = new HeatEngine();
     private final FireRenderer renderer = new FireRenderer();
     private final Handler ui = new Handler(Looper.getMainLooper());
 
@@ -42,16 +41,16 @@ public class MainActivity extends Activity {
     private LinearLayout panel;
     private TextView status;
     private Button startBtn;
-    private boolean wantRunning = false;
-    private String stopReason = null;
+    private SeekBar seek;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        WindowManager.LayoutParams lp = getWindow().getAttributes();
-        lp.screenBrightness = 1f; // tam parlaklık da ısıya katkı yapar
-        getWindow().setAttributes(lp);
+
+        if (Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
+        }
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
@@ -64,13 +63,17 @@ public class MainActivity extends Activity {
 
         videoView = new VideoView(this);
         videoView.setVisibility(View.GONE);
-        videoView.setOnPreparedListener(mp -> {
-            mp.setLooping(true);
-            mp.setVolume(1f, 1f);
-        });
+        videoView.setOnPreparedListener(mp -> mp.setLooping(true));
         FrameLayout.LayoutParams vlp = match();
         vlp.gravity = Gravity.CENTER;
         root.addView(videoView, vlp);
+
+        View touch = new View(this);
+        touch.setOnClickListener(v -> {
+            if (panel.getVisibility() == View.VISIBLE) panel.setVisibility(View.GONE);
+            else showPanel();
+        });
+        root.addView(touch, match());
 
         panel = buildPanel();
         FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(
@@ -79,16 +82,15 @@ public class MainActivity extends Activity {
         plp.setMargins(dp(12), dp(12), dp(12), dp(24));
         root.addView(panel, plp);
 
-        // Ekrana dokununca paneli gizle/göster
-        View touch = new View(this);
-        touch.setOnClickListener(v ->
-                panel.setVisibility(panel.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE));
-        root.addView(touch, 2, match()); // ateşin üstünde, panelin altında
-
         setContentView(root);
+
+        int lvl = getPreferences(MODE_PRIVATE).getInt(PREF_LEVEL, HeatService.engine.getLevel());
+        HeatService.engine.setLevel(lvl);
+        seek.setProgress(lvl);
 
         String saved = getPreferences(MODE_PRIVATE).getString(PREF_VIDEO, null);
         if (saved != null) showVideo(Uri.parse(saved));
+        showPanel();
     }
 
     private LinearLayout buildPanel() {
@@ -99,9 +101,10 @@ public class MainActivity extends Activity {
         bg.setColor(0xB0000000);
         bg.setCornerRadius(dp(16));
         p.setBackground(bg);
+        p.setOnClickListener(v -> showPanel());
 
         status = new TextView(this);
-        status.setTextColor(Color.WHITE);
+        status.setTextColor(0xFFDDDDDD);
         status.setTextSize(15);
         p.addView(status);
 
@@ -111,12 +114,13 @@ public class MainActivity extends Activity {
         label.setPadding(0, dp(10), 0, 0);
         p.addView(label);
 
-        SeekBar seek = new SeekBar(this);
+        seek = new SeekBar(this);
         seek.setMax(100);
-        seek.setProgress(engine.getLevel());
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar s, int v, boolean fromUser) {
-                engine.setLevel(v);
+                HeatService.engine.setLevel(v);
+                getPreferences(MODE_PRIVATE).edit().putInt(PREF_LEVEL, v).apply();
+                showPanel();
                 updateStatus();
             }
             @Override public void onStartTrackingTouch(SeekBar s) {}
@@ -127,94 +131,75 @@ public class MainActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         startBtn = new Button(this);
-        startBtn.setText("Isıtmayı başlat");
-        startBtn.setOnClickListener(v -> {
-            wantRunning = !wantRunning;
-            stopReason = null;
-            applyRunning();
-        });
+        startBtn.setOnClickListener(v -> toggleHeating());
         Button videoBtn = new Button(this);
         videoBtn.setText("Video seç");
         videoBtn.setOnClickListener(v -> pickVideo());
         Button animBtn = new Button(this);
         animBtn.setText("Animasyon");
         animBtn.setOnClickListener(v -> showAnimation());
-        LinearLayout.LayoutParams w = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         row.addView(startBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.4f));
-        row.addView(videoBtn, w);
+        row.addView(videoBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         row.addView(animBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         p.addView(row);
 
         TextView hint = new TextView(this);
-        hint.setTextColor(0x99FFFFFF);
+        hint.setTextColor(0x88FFFFFF);
         hint.setTextSize(12);
-        hint.setText("Ekrana dokun: paneli gizle/göster. Pil " + (int) HARD_LIMIT
-                + " °C'ye ulaşırsa otomatik durur.");
+        hint.setText("Ekranı kapatabilir veya uygulamadan çıkabilirsin; ısıtma bildirimden durdurulur. Pil "
+                + (int) HeatService.HARD_LIMIT + " °C'ye ulaşırsa otomatik durur.");
         hint.setPadding(0, dp(6), 0, 0);
         p.addView(hint);
         return p;
     }
 
-    // ---------------- Isıtma kontrolü ----------------
-
-    private void applyRunning() {
-        if (wantRunning) engine.start(); else engine.stop();
-        startBtn.setText(wantRunning ? "Durdur" : "Isıtmayı başlat");
-        updateStatus();
+    private void toggleHeating() {
+        Intent i = new Intent(this, HeatService.class);
+        if (HeatService.running) {
+            i.setAction(HeatService.ACTION_STOP);
+            startService(i);
+        } else {
+            i.setAction(HeatService.ACTION_START).putExtra(HeatService.EXTRA_LEVEL, seek.getProgress());
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
+        }
+        ui.postDelayed(this::updateStatus, 300);
     }
 
-    private final Runnable monitor = new Runnable() {
+    // ---------------- Panel ----------------
+
+    private final Runnable hidePanel = () -> panel.setVisibility(View.GONE);
+
+    private void showPanel() {
+        panel.setVisibility(View.VISIBLE);
+        ui.removeCallbacks(hidePanel);
+        ui.postDelayed(hidePanel, PANEL_HIDE_MS);
+    }
+
+    private final Runnable refresher = new Runnable() {
         @Override public void run() {
-            checkSafety();
-            ui.postDelayed(this, 2000);
+            updateStatus();
+            ui.postDelayed(this, 1000);
         }
     };
 
-    private void checkSafety() {
-        Intent b = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-        if (b == null) return;
-        float temp = b.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10f;
-        int lvl = b.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
-        int scale = b.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
-        int pct = lvl >= 0 ? lvl * 100 / scale : 100;
-        int plug = b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
-
-        lastTemp = temp;
-        lastPct = pct;
-
-        if (wantRunning && temp >= HARD_LIMIT) {
-            wantRunning = false;
-            stopReason = "Pil " + temp + " °C — güvenlik için durduruldu";
-            applyRunning();
-        } else if (wantRunning && plug == 0 && pct < MIN_BATTERY) {
-            wantRunning = false;
-            stopReason = "Pil %" + pct + " — durduruldu";
-            applyRunning();
-        }
-
-        // 40 °C'den 45 °C'ye doğru yükü doğrusal olarak azalt
-        float s = temp <= SOFT_LIMIT ? 1f : 1f - (temp - SOFT_LIMIT) / (HARD_LIMIT - SOFT_LIMIT);
-        engine.setSafetyScale(s);
-        renderer.setDetail(engine.effectiveLevel());
-        updateStatus();
-    }
-
-    private float lastTemp = 0;
-    private int lastPct = 100;
-
     private void updateStatus() {
-        if (status == null) return;
+        boolean on = HeatService.running;
+        startBtn.setText(on ? "Durdur" : "Isıtmayı başlat");
+        renderer.setDetail(on ? HeatService.engine.effectiveLevel() : 40);
         StringBuilder sb = new StringBuilder();
-        sb.append("Pil: ").append(String.format("%.1f", lastTemp)).append(" °C   %").append(lastPct);
-        sb.append("\nSeviye: %").append(engine.getLevel());
-        if (engine.isRunning()) {
-            sb.append("  (uygulanan %").append(engine.effectiveLevel()).append(", ")
+        if (HeatService.temp > 0) {
+            sb.append(String.format("Pil: %.1f °C   %%%d\n", HeatService.temp, HeatService.batteryPct));
+        }
+        sb.append("Seviye: %").append(HeatService.engine.getLevel());
+        if (on) {
+            sb.append("  (uygulanan %").append(HeatService.engine.effectiveLevel()).append(", ")
               .append(Runtime.getRuntime().availableProcessors()).append(" çekirdek)");
-            if (engine.effectiveLevel() < engine.getLevel()) sb.append("\nSıcaklık koruması yükü azaltıyor");
+            if (HeatService.engine.effectiveLevel() < HeatService.engine.getLevel())
+                sb.append("\nSıcaklık koruması yükü azaltıyor");
         } else {
             sb.append("  — kapalı");
         }
-        if (stopReason != null) sb.append("\n").append(stopReason);
+        if (HeatService.stopReason != null) sb.append("\n").append(HeatService.stopReason);
         status.setText(sb.toString());
     }
 
@@ -252,8 +237,7 @@ public class MainActivity extends Activity {
         videoView.stopPlayback();
         videoView.setVisibility(View.GONE);
         glView.setVisibility(View.VISIBLE);
-        SharedPreferences.Editor e = getPreferences(MODE_PRIVATE).edit();
-        e.remove(PREF_VIDEO).apply();
+        getPreferences(MODE_PRIVATE).edit().remove(PREF_VIDEO).apply();
     }
 
     // ---------------- Yaşam döngüsü ----------------
@@ -263,15 +247,13 @@ public class MainActivity extends Activity {
         super.onResume();
         glView.onResume();
         if (videoView.getVisibility() == View.VISIBLE) videoView.start();
-        if (wantRunning) engine.start();
-        ui.post(monitor);
+        ui.post(refresher);
     }
 
     @Override
     protected void onPause() {
-        // Uygulama arka plana geçince ısıtma durur (cepte unutulup pili bitirmesin).
-        engine.stop();
-        ui.removeCallbacks(monitor);
+        // Sadece görüntü durur; ısıtma servis içinde devam eder.
+        ui.removeCallbacks(refresher);
         glView.onPause();
         if (videoView.isPlaying()) videoView.pause();
         super.onPause();
