@@ -32,6 +32,7 @@
 #include "driver/temperature_sensor.h"
 #include "esp_task_wdt.h"
 #include <math.h>
+#include <Preferences.h>
 
 // ---------------- KULLANICI AYARLARI ----------------
 // Hicbir aga BAGLANMAZ, sifre gerekmez. Acilista cevredeki en guclu WiFi agini
@@ -44,7 +45,9 @@
 #define OLED_ADDR 0x3C        // bazı modüller 0x3D
 
 #define PROBE_INTERVAL_MS 33  // ~30 yoklama/sn (isi icin 50 -> 30)
-#define TX_POWER_QDBM 44      // verici gucu, 0.25 dBm birimi: 44 = 11 dBm (varsayilan ~20 dBm)
+#define TX_POWER_QDBM 44      // baslangic verici gucu, 0.25 dBm birimi: 44 = 11 dBm (varsayilan ~20 dBm)
+#define TX_MIN_QDBM 44        // uyarlamali guc alt siniri (11 dBm)
+#define TX_MAX_QDBM 68        // ust sinir (17 dBm) - modem uzaksa paket gelsin diye
 #define CPU_MHZ 160           // 240 -> 160 MHz, hesap yuku icin yeterli
 
 // ---- Termal koruma (cip ici sicaklik sensoru, die sicakligi) ----
@@ -77,6 +80,7 @@ static uint8_t routerMac[6];
 static volatile uint32_t pktCount = 0;
 static volatile float dieTemp = NAN;   // cip sicakligi (termal gorev yazar)
 static uint32_t ppsShown = 0;
+static volatile int txQ = TX_POWER_QDBM;   // anlik verici gucu (0.25 dBm)
 static volatile int targetRssi = 0;
 
 // ---------- CSI callback (WiFi task'ında çalışır: hafif tut) ----------
@@ -119,6 +123,7 @@ static bool humanPresent = false;
 static bool oledOk = true;
 static bool scanning = true;
 
+static void saveCalib();
 static void resetCalib() {
   phase = SELECT; phaseCnt = 0; tPos = tFill = 0; hPos = 0;
   memset(scSum, 0, sizeof(scSum)); memset(scSq, 0, sizeof(scSq));
@@ -218,6 +223,7 @@ static void processPacket(const CsiPkt& p) {
       float p95 = tmp[(int)(N_BASE * 0.95f)];
       threshold = fmaxf(p95 * THRESH_K, 1e-6f);
       phase = RUN;
+      saveCalib();
       Serial.println("{\"type\":\"event\",\"ev\":\"calibrated\"}");
     }
     return;
@@ -376,6 +382,66 @@ static bool pickTarget() {
   return true;
 }
 
+// ---------------- Kalici kalibrasyon (flash / NVS) ----------------
+// Odada bir kez kalibre edilir; kaynak ag (BSSID), secilen alt tasiyicilar ve esik kaydedilir.
+// Sonraki acilislarda ayni ag bulunursa kalibrasyon atlanir.
+static bool hasSaved = false;
+static uint8_t savedSel[N_SEL];
+static float savedThr = 0;
+static volatile bool pendingLoadedEv = false;
+
+static void saveCalib() {
+  Preferences pr;
+  if (!pr.begin("wrcal", false)) return;
+  pr.putUChar("v", 1);
+  pr.putBytes("bssid", routerMac, 6);
+  pr.putBytes("sel", sel, N_SEL);
+  pr.putFloat("thr", threshold);
+  pr.putString("ssid", targetSsid);
+  pr.end();
+  memcpy(savedSel, sel, N_SEL); savedThr = threshold; hasSaved = true;
+}
+
+static void clearSavedCalib() {
+  Preferences pr;
+  if (pr.begin("wrcal", false)) { pr.clear(); pr.end(); }
+  hasSaved = false;
+}
+
+// Kayitli kalibrasyon varsa ve o ag hala goruluyorsa hedef olarak ayarlar.
+static bool loadSavedTarget() {
+  Preferences pr;
+  if (!pr.begin("wrcal", true)) return false;
+  uint8_t b[6]; float thr = 0;
+  bool ok = pr.getUChar("v", 0) == 1 && pr.getBytesLength("bssid") == 6 && pr.getBytesLength("sel") == N_SEL;
+  if (ok) { pr.getBytes("bssid", b, 6); pr.getBytes("sel", savedSel, N_SEL); thr = pr.getFloat("thr", 0); }
+  pr.end();
+  if (!ok || !(thr > 0)) return false;
+  for (int i = 0; i < N_SEL; i++) if (savedSel[i] >= N_SC) return false;
+  int n = WiFi.scanNetworks(false, true);
+  int idx = -1;
+  for (int i = 0; i < n; i++) if (!memcmp(WiFi.BSSID(i), b, 6)) { idx = i; break; }
+  if (idx < 0) { WiFi.scanDelete(); return false; }
+  memcpy(routerMac, b, 6);
+  targetCh = WiFi.channel(idx);             // modem kanal degistirmis olabilir
+  strncpy(targetSsid, WiFi.SSID(idx).c_str(), 32);
+  targetRssi = WiFi.RSSI(idx);
+  WiFi.scanDelete();
+  savedThr = thr;
+  hasSaved = true;
+  return true;
+}
+
+static void applySavedCalib() {
+  memcpy(sel, savedSel, N_SEL);
+  threshold = savedThr;
+  phaseCnt = 0; tPos = tFill = 0; hPos = 0;
+  memset(hist, 0, sizeof(hist));
+  humanPresent = false; lastHumanMs = 0;
+  phase = RUN;
+  pendingLoadedEv = true;
+}
+
 // Hedef AP'ye yönelik probe request çerçevesi
 static void buildProbe() {
   uint8_t me[6]; esp_wifi_get_mac(WIFI_IF_STA, me);
@@ -481,7 +547,7 @@ static void radioStartLocked() {
   esp_wifi_set_promiscuous_filter(&flt);
   esp_wifi_set_promiscuous(true);
   esp_wifi_set_channel(targetCh, WIFI_SECOND_CHAN_NONE);
-  esp_wifi_set_max_tx_power(TX_POWER_QDBM);
+  esp_wifi_set_max_tx_power(txQ);
   esp_wifi_set_csi(true);
   radioOn = true;
   probeEnabled = true;
@@ -572,7 +638,7 @@ static void drawThermal() {
 
 // ---------------- Uygulamaya raporlama (USB seri, satır başına JSON) ----------------
 static void sendHello() {
-  Serial.println("{\"type\":\"hello\",\"dev\":\"WifiRadar\",\"fw\":\"1.3\",\"chip\":\"esp32s3\"}");
+  Serial.println("{\"type\":\"hello\",\"dev\":\"WifiRadar\",\"fw\":\"1.4\",\"chip\":\"esp32s3\"}");
 }
 
 static void jsonEsc(const char* in, char* out, size_t n) {
@@ -595,11 +661,11 @@ static void sendState() {
   char ss[70]; jsonEsc(targetSsid, ss, sizeof(ss));
   Serial.printf("{\"type\":\"state\",\"phase\":\"%s\",\"cal\":%.3f,\"pps\":%lu,\"mv\":%.4e,\"thr\":%.4e,\"ratio\":%.3f,"
                 "\"human\":%d,\"periodic\":%d,\"obj\":%d,\"dist\":%.3f,\"ssid\":\"%s\",\"ch\":%d,\"rssi\":%d,\"up\":%lu,"
-                "\"temp\":%.1f,\"thermal\":%d,\"treason\":%d,\"tcool\":%lu}\n",
+                "\"temp\":%.1f,\"thermal\":%d,\"treason\":%d,\"tcool\":%lu,\"tx\":%.1f,\"saved\":%d}\n",
                 ph, cal, (unsigned long)ppsShown, mvNow, thr, ratio, humanPresent, periodic, obj,
                 humanPresent ? distNorm() : -1.0f, ss, targetCh, (int)targetRssi, (unsigned long)(now / 1000),
                 isnan(dieTemp) ? -1.0f : (float)dieTemp, thermalTrip ? 1 : 0, (int)thermalReason,
-                coolSinceMs ? (unsigned long)((now - coolSinceMs) / 1000) : 0UL);
+                coolSinceMs ? (unsigned long)((now - coolSinceMs) / 1000) : 0UL, txQ / 4.0f, hasSaved ? 1 : 0);
 }
 
 static void handleCommands() {
@@ -612,7 +678,7 @@ static void handleCommands() {
       else if (!strcmp(line, "ttest")) simHotUntil = millis() + 20000;
       else if (!strcmp(line, "recal")) { resetCalib(); memset(echo, 0, sizeof(echo)); }
       else if (!strcmp(line, "rescan") && thermalTrip) { /* termal korumada yeniden tarama yok */ }
-      else if (!strcmp(line, "rescan")) { msg("Kaynak ag", "yeniden seciliyor"); delay(300); ESP.restart(); }
+      else if (!strcmp(line, "rescan")) { clearSavedCalib(); msg("Kaynak ag", "yeniden seciliyor"); delay(300); ESP.restart(); }
       len = 0;
     } else if (len < 31) line[len++] = c;
   }
@@ -639,6 +705,7 @@ void setup() {
   for (;;) {
     while (thermalTrip) { drawThermal(); sendState(); delay(100); }
     if (!radioOn) { esp_wifi_start(); radioOn = true; }
+    if (loadSavedTarget()) break;           // odada daha once kalibre edildiyse ayni agi kullan
     if (pickTarget()) break;
     msg("Yakinda WiFi yok", "5 sn sonra tekrar");
     for (int i = 0; i < 50 && !thermalTrip; i++) delay(100);
@@ -651,14 +718,14 @@ void setup() {
   if (!thermalTrip) {
     startCsi();
     startSensingRadio();
-    esp_wifi_set_max_tx_power(TX_POWER_QDBM);
+    esp_wifi_set_max_tx_power(txQ);
   } else {
     // tam bu sirada isindiysa: CSI ayarini yap ama radyoyu kapali birak
     startCsi(); startSensingRadio(); radioStopLocked();
   }
   sensingReady = true;
   xSemaphoreGive(radioMtx);
-  resetCalib();
+  if (hasSaved) applySavedCalib(); else resetCalib();
 }
 
 void loop() {
@@ -671,7 +738,8 @@ void loop() {
     if (e == 1) Serial.printf("{\"type\":\"event\",\"ev\":\"thermal_shutdown\",\"temp\":%.1f,\"reason\":%d}\n", (float)dieTemp, (int)thermalReason);
     else Serial.printf("{\"type\":\"event\",\"ev\":\"thermal_resume\",\"temp\":%.1f}\n", (float)dieTemp);
   }
-  if (needRecal) { needRecal = false; resetCalib(); memset(echo, 0, sizeof(echo)); }
+  if (needRecal) { needRecal = false; memset(echo, 0, sizeof(echo)); if (hasSaved) applySavedCalib(); else resetCalib(); }
+  if (pendingLoadedEv) { pendingLoadedEv = false; Serial.println("{\"type\":\"event\",\"ev\":\"calibration_loaded\"}"); }
 
   CsiPkt p;
   if (thermalTrip) {
@@ -689,6 +757,18 @@ void loop() {
   uint32_t now = millis();
   if (now - lastPps >= 1000) {
     ppsShown = pktCount - lastCnt; lastCnt = pktCount; lastPps = now;
+    // Uyarlamali verici gucu: paket azsa (modem uzak) artir, boldaysa azalt (daha az isi)
+    static uint8_t txTick = 0;
+    if (++txTick >= 3) {
+      txTick = 0;
+      if (radioOn && !thermalTrip && sensingReady && xSemaphoreTake(radioMtx, 0) == pdTRUE) {
+        int q = txQ;
+        if (ppsShown < 20 && q < TX_MAX_QDBM) q = min(q + 8, TX_MAX_QDBM);
+        else if (ppsShown > 45 && q > TX_MIN_QDBM) q = max(q - 4, TX_MIN_QDBM);
+        if (q != txQ) { txQ = q; esp_wifi_set_max_tx_power(q); }
+        xSemaphoreGive(radioMtx);
+      }
+    }
 
   }
 
@@ -697,7 +777,7 @@ void loop() {
   static uint32_t pressT = 0;
   if (digitalRead(RECAL_PIN) == LOW) {
     if (!pressT) pressT = now;
-    if (now - pressT > 6000) { msg("Kaynak ag", "yeniden seciliyor"); delay(1000); ESP.restart(); }
+    if (now - pressT > 6000) { clearSavedCalib(); msg("Kaynak ag", "yeniden seciliyor"); delay(1000); ESP.restart(); }
   } else {
     if (pressT && now - pressT > 1000) { resetCalib(); memset(echo, 0, sizeof(echo)); }
     pressT = 0;

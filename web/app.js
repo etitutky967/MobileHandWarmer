@@ -35,6 +35,7 @@
     human_in: ['İnsan girdi', 'ev-in'],
     human_out: ['İnsan çıktı', 'ev-out'],
     calibrated: ['Kalibrasyon bitti', 'ev-cal'],
+    calibration_loaded: ['Kayıtlı kalibrasyon yüklendi', 'ev-cal'],
     thermal_shutdown: ['Termal koruma: algılama kapatıldı', 'ev-out'],
     thermal_resume: ['Soğudu: algılama devam ediyor', 'ev-cal'],
     object: ['Nesne filtrelendi', 'ev-obj']
@@ -139,6 +140,7 @@
     $('ch').textContent = live && last.ch ? String(last.ch) : '—';
     $('rssi').textContent = live ? last.rssi + ' dBm' : '—';
     ppsEl.textContent = live ? last.pps + '/sn' : '—';
+    $('txp').textContent = live && last.tx ? last.tx.toFixed(1) + ' dBm' : '—';
     ppsEl.classList.toggle('warn', weak);
     $('ppsTag').hidden = !weak;
   }
@@ -156,7 +158,7 @@
     $('calVal').textContent = pct + '%';
 
     if (!live) $('calState').textContent = 'Bağlantı bekleniyor';
-    else $('calState').textContent = PHASE_TEXT[last.phase] || 'Bilinmeyen durum';
+    else $('calState').textContent = (last.phase === 'run' && last.saved ? 'Hazır · kayıtlı kalibrasyon' : PHASE_TEXT[last.phase] || 'Bilinmeyen durum');
   }
 
   /* ---------- Render: motion chart ---------- */

@@ -600,6 +600,7 @@ private fun eventLabel(ev: String): String = when (ev) {
     "human_out" -> "İnsan çıktı"
     "calibrated" -> "Kalibrasyon bitti"
     "object" -> "Nesne filtrelendi"
+    "calibration_loaded" -> "Kayıtlı kalibrasyon yüklendi"
     "thermal_shutdown" -> "Termal koruma: algılama kapatıldı"
     "thermal_resume" -> "Soğudu: algılama devam ediyor"
     else -> ev
@@ -612,6 +613,7 @@ private fun eventColor(ev: String): Color = when (ev) {
     "object" -> WrColors.Warn
     "thermal_shutdown" -> WrColors.Danger
     "thermal_resume" -> WrColors.Info
+    "calibration_loaded" -> WrColors.Info
     else -> WrColors.TextSecondary
 }
 
