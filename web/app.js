@@ -73,7 +73,7 @@
     $('devText').textContent = conn.label || (conn.connected ? 'Bağlı' : 'Bağlantı yok');
     $('demoTag').hidden = !conn.demo;
 
-    $('btnConnect').disabled = !link.supported || conn.connected;
+    $('btnConnect').disabled = !!conn.connected;
     $('btnRescan').disabled = !link.supported || !conn.connected;
     $('btnRecal').disabled = !conn.connected;
     $('btnDemo').setAttribute('aria-pressed', conn.demo ? 'true' : 'false');
@@ -321,6 +321,11 @@
   /* ---------- Controls ---------- */
 
   $('btnConnect').addEventListener('click', function () {
+    if (!link.supported) {
+      showLog('Bu pencere USB\'ye erişemiyor. Sayfayı WifiRadar-Ac.bat ile aç (Firefox dahil her tarayıcıda çalışır).');
+      $('banner').hidden = false;
+      return;
+    }
     Promise.resolve()
       .then(function () { return link.connect(); })
       .catch(function (err) { showLog(err && err.message ? err.message : 'Bağlantı kurulamadı'); });

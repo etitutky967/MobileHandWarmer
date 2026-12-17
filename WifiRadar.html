@@ -463,7 +463,7 @@ body {
     <span class="pill" id="pill"><span class="dot" id="pillDot"></span><span id="pillText">Bağlantı yok</span></span>
   </header>
 
-  <div class="banner" id="banner" hidden>Bu tarayıcı USB seri bağlantıyı desteklemiyor — bilgisayarda Chrome/Edge, telefonda güncel Chrome kullan.</div>
+  <div class="banner" id="banner" hidden>Bu pencere USB'ye doğrudan erişemiyor. Bilgisayarda <b>WifiRadar-Ac.bat</b> ile aç (her tarayıcıda çalışır); telefonda WifiRadar uygulamasını kullan.</div>
 
   <main class="grid">
 
@@ -657,7 +657,20 @@ class WifiRadarLink {
 
   // Must be called from a user click (requestPort / requestDevice).
   async connect() {
-    if (this._bridge) { if (this._demo) this._stopDemo(); return this._bridgeOpen(); }
+    if (this._bridge) {
+      if (this._demo) this._stopDemo();
+      this._bridgeOpen();
+      this._log('ESP aranıyor…');
+      try {
+        const r = await fetch('/scan', { method: 'POST' }).then(x => x.json());
+        if (r.found) this._log('ESP bulundu: ' + r.found + (r.connected ? '' : ' — bağlanıyor…'));
+        else this._log('ESP bulunamadı. Portlar: ' + (r.ports.length ? r.ports.join(' · ') : 'hiç COM port yok — kabloyu kontrol et'));
+        return !!r.found;
+      } catch (e) {
+        this._log('Köprüye ulaşılamadı — WifiRadar-Ac.bat penceresi açık mı?');
+        return false;
+      }
+    }
     if (!this.supported) {
       this._log('Web Serial / WebUSB desteklenmiyor');
       return false;
@@ -1658,7 +1671,7 @@ class OledMirror {
     $('devText').textContent = conn.label || (conn.connected ? 'Bağlı' : 'Bağlantı yok');
     $('demoTag').hidden = !conn.demo;
 
-    $('btnConnect').disabled = !link.supported || conn.connected;
+    $('btnConnect').disabled = !!conn.connected;
     $('btnRescan').disabled = !link.supported || !conn.connected;
     $('btnRecal').disabled = !conn.connected;
     $('btnDemo').setAttribute('aria-pressed', conn.demo ? 'true' : 'false');
@@ -1906,6 +1919,11 @@ class OledMirror {
   /* ---------- Controls ---------- */
 
   $('btnConnect').addEventListener('click', function () {
+    if (!link.supported) {
+      showLog('Bu pencere USB\'ye erişemiyor. Sayfayı WifiRadar-Ac.bat ile aç (Firefox dahil her tarayıcıda çalışır).');
+      $('banner').hidden = false;
+      return;
+    }
     Promise.resolve()
       .then(function () { return link.connect(); })
       .catch(function (err) { showLog(err && err.message ? err.message : 'Bağlantı kurulamadı'); });

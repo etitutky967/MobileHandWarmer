@@ -26,6 +26,19 @@ HOST, PORT = "127.0.0.1", 8765
 ESP_VID = 0x303A
 HERE = os.path.dirname(os.path.abspath(__file__))
 HTML = os.path.join(HERE, "WifiRadar.html")
+LOG = os.path.join(HERE, "bridge.log")
+_log_lock = threading.Lock()
+
+
+def log(msg):
+    line = time.strftime("%H:%M:%S ") + str(msg)
+    print(line)
+    with _log_lock:
+        try:
+            with open(LOG, "a", encoding="utf-8") as f:
+                f.write(line + "\n")
+        except Exception:
+            pass
 
 clients = []            # one queue per open browser tab
 clients_lock = threading.Lock()
@@ -44,10 +57,49 @@ def broadcast(event, data):
                 pass
 
 
+forced_port = None     # set by a probe that found a WifiRadar on a non-Espressif VID
+
+
+def describe_ports():
+    out = []
+    for p in list_ports.comports():
+        vid = f"{p.vid:04X}" if p.vid is not None else "----"
+        pid = f"{p.pid:04X}" if p.pid is not None else "----"
+        out.append(f"{p.device} [{vid}:{pid}] {p.description}")
+    return out
+
+
 def find_esp():
     for p in list_ports.comports():
         if p.vid == ESP_VID:
             return p.device
+    if forced_port and any(p.device == forced_port for p in list_ports.comports()):
+        return forced_port
+    return None
+
+
+def probe_ports():
+    """Open every COM port, send hello, and look for a WifiRadar answer."""
+    global forced_port
+    for p in list_ports.comports():
+        if port_state["connected"] and p.device == port_state["port"]:
+            return p.device
+        try:
+            with serial.Serial(p.device, 115200, timeout=0.3) as s:
+                try:
+                    s.dtr = True
+                except Exception:
+                    pass
+                s.reset_input_buffer()
+                s.write(b"hello\n")
+                t0, data = time.time(), b""
+                while time.time() - t0 < 1.5:
+                    data += s.read(256)
+                    if b'"type":"state"' in data or b'"dev":"WifiRadar"' in data:
+                        forced_port = p.device
+                        return p.device
+        except Exception as e:
+            log(f"yoklama {p.device}: {e}")
     return None
 
 
@@ -65,14 +117,14 @@ def serial_worker():
             except Exception:
                 pass
         except Exception as e:
-            print(f"{dev} açılamadı: {e} (başka bir program kullanıyor olabilir)")
+            log(f"{dev} açılamadı: {e} (başka bir program kullanıyor olabilir)")
             time.sleep(2)
             continue
         with ser_lock:
             ser = s
         port_state.update(connected=True, port=dev)
         broadcast("port", json.dumps(port_state))
-        print(f"ESP bağlandı: {dev}")
+        log(f"ESP bağlandı: {dev}")
         buf = b""
         try:
             s.write(b"hello\n")
@@ -98,7 +150,7 @@ def serial_worker():
             pass
         port_state.update(connected=False, port=None)
         broadcast("port", json.dumps(port_state))
-        print("ESP çıkarıldı, yeniden bekleniyor...")
+        log("ESP çıkarıldı, yeniden bekleniyor...")
         time.sleep(1)
 
 
@@ -143,6 +195,17 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
 
     def do_POST(self):
+        if self.path == "/scan":
+            ports = describe_ports()
+            log("Portlar: " + (" | ".join(ports) or "hiç yok"))
+            found = port_state["port"] if port_state["connected"] else (find_esp() or probe_ports())
+            body = json.dumps({"ports": ports, "found": found, "connected": port_state["connected"]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path != "/cmd":
             self.send_error(404)
             return
@@ -168,9 +231,10 @@ def main():
         print("Köprü zaten çalışıyor, sadece tarayıcı açılıyor.")
         webbrowser.open(f"http://{HOST}:{PORT}/")
         return
+    log("Köprü başladı. Portlar: " + (" | ".join(describe_ports()) or "hiç yok"))
     threading.Thread(target=serial_worker, daemon=True).start()
     url = f"http://{HOST}:{PORT}/"
-    print(f"WifiRadar arayüzü: {url}")
+    log(f"WifiRadar arayüzü: {url}")
     print("ESP'yi USB'ye takınca kendiliğinden bağlanır. Kapatmak için bu pencereyi kapat.")
     webbrowser.open(url)
     httpd.serve_forever()

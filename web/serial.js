@@ -96,7 +96,20 @@ class WifiRadarLink {
 
   // Must be called from a user click (requestPort / requestDevice).
   async connect() {
-    if (this._bridge) { if (this._demo) this._stopDemo(); return this._bridgeOpen(); }
+    if (this._bridge) {
+      if (this._demo) this._stopDemo();
+      this._bridgeOpen();
+      this._log('ESP aranıyor…');
+      try {
+        const r = await fetch('/scan', { method: 'POST' }).then(x => x.json());
+        if (r.found) this._log('ESP bulundu: ' + r.found + (r.connected ? '' : ' — bağlanıyor…'));
+        else this._log('ESP bulunamadı. Portlar: ' + (r.ports.length ? r.ports.join(' · ') : 'hiç COM port yok — kabloyu kontrol et'));
+        return !!r.found;
+      } catch (e) {
+        this._log('Köprüye ulaşılamadı — WifiRadar-Ac.bat penceresi açık mı?');
+        return false;
+      }
+    }
     if (!this.supported) {
       this._log('Web Serial / WebUSB desteklenmiyor');
       return false;
