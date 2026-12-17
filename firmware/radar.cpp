@@ -83,6 +83,10 @@ struct CsiPkt { uint8_t amp[N_SC]; };
 static QueueHandle_t csiQ;
 static uint8_t routerMac[6];
 static volatile uint32_t pktCount = 0;
+static volatile bool radioOn = false;      // verici/alici su an acik mi
+static volatile bool thermalTrip = false;  // termal koruma devrede (yalniz thermalTask yazar)
+static volatile bool probeEnabled = false;
+
 static uint8_t targetCh = 1;
 static char targetSsid[33] = {0};
 static volatile float dieTemp = NAN;   // cip sicakligi (termal gorev yazar)
@@ -458,19 +462,63 @@ static int probeLen = 0;
 static void promiscNoop(void*, wifi_promiscuous_pkt_type_t) {}
 
 // Çevredeki en güçlü (gizli olmayan) ağı seç
+// CSI yalnizca OFDM (802.11g/n) paketlerinden cikar. Bircok modem beacon ve probe cevabini
+// 1 Mbps DSSS (802.11b) ile yollar -> sinyal guclu olsa bile CSI = 0. Bu yuzden adaylar
+// sinyal gucune gore siralanir ve her biri kisa sure dinlenip GERCEKTEN CSI veren secilir.
+static void startCsi();
+static void startSensingRadio();
+static void msg(const char* a, const char* b);
+
+static int trialTarget(uint32_t ms) {
+  startCsi();
+  startSensingRadio();
+  setTx(TX_MAX_QDBM);                  // deneme sirasinda izin verilen en yuksek guc (8.5 dBm)
+  xQueueReset(csiQ);
+  uint32_t c0 = pktCount, t0 = millis();
+  while (millis() - t0 < ms && !thermalTrip) { xQueueReset(csiQ); delay(50); }
+  int pps = (int)((pktCount - c0) * 1000UL / ms);
+  probeEnabled = false;
+  esp_wifi_set_promiscuous(false);
+  xQueueReset(csiQ);
+  return pps;
+}
+
+struct Cand { uint8_t mac[6]; uint8_t ch; int rssi; char ssid[33]; };
+static void useCand(const Cand& c) {
+  memcpy(routerMac, c.mac, 6); targetCh = c.ch; targetRssi = c.rssi;
+  strncpy(targetSsid, c.ssid, 32); targetSsid[32] = 0;
+}
+
 static bool pickTarget() {
   int n = WiFi.scanNetworks(false, false);
-  int best = -1;
-  for (int i = 0; i < n; i++) {
-    if (WiFi.SSID(i).isEmpty()) continue;
-    if (best < 0 || WiFi.RSSI(i) > WiFi.RSSI(best)) best = i;
+  Cand c[5]; int k = 0;
+  bool used[64] = {0};
+  for (; k < 5; k++) {
+    int best = -1;
+    for (int i = 0; i < n && i < 64; i++) {
+      if (used[i] || WiFi.SSID(i).isEmpty()) continue;
+      if (best < 0 || WiFi.RSSI(i) > WiFi.RSSI(best)) best = i;
+    }
+    if (best < 0) break;
+    used[best] = true;
+    memcpy(c[k].mac, WiFi.BSSID(best), 6); c[k].ch = WiFi.channel(best); c[k].rssi = WiFi.RSSI(best);
+    strncpy(c[k].ssid, WiFi.SSID(best).c_str(), 32); c[k].ssid[32] = 0;
   }
-  if (best < 0) return false;
-  memcpy(routerMac, WiFi.BSSID(best), 6);
-  targetCh = WiFi.channel(best);
-  strncpy(targetSsid, WiFi.SSID(best).c_str(), 32);
-  targetRssi = WiFi.RSSI(best);
   WiFi.scanDelete();
+  if (k == 0) return false;
+  int bestIdx = 0, bestPps = -1;
+  for (int i = 0; i < k && !thermalTrip; i++) {
+    useCand(c[i]);
+    char l1[22]; snprintf(l1, sizeof(l1), "Deneniyor %d/%d", i + 1, k);
+    msg(l1, c[i].ssid);
+    int p = trialTarget(1500);
+    char l2[22]; snprintf(l2, sizeof(l2), "%.12s: %d pkt/sn", c[i].ssid, p);
+    msg(l1, l2);
+    delay(300);
+    if (p > bestPps) { bestPps = p; bestIdx = i; }
+    if (p >= 15) break;                // en guclu CALISAN kaynak bulundu
+  }
+  useCand(c[bestIdx]);
   return true;
 }
 
@@ -520,6 +568,9 @@ static bool loadSavedTarget() {
   targetRssi = WiFi.RSSI(idx);
   WiFi.scanDelete();
   savedThr = thr;
+  msg("Kayitli kaynak", targetSsid);
+  int p = trialTarget(1500);
+  if (p < 5) { hasSaved = false; return false; }   // artik CSI vermiyor -> yeni kaynak sec
   hasSaved = true;
   return true;
 }
@@ -552,9 +603,6 @@ static void buildProbe() {
   probeLen = k;
 }
 
-static volatile bool radioOn = false;      // verici/alici su an acik mi
-static volatile bool thermalTrip = false;  // termal koruma devrede (yalniz thermalTask yazar)
-static volatile bool probeEnabled = false;
 
 static void probeTask(void*) {
   for (;;) {
@@ -799,7 +847,7 @@ static void drawThermal() {
 
 // ---------------- Uygulamaya raporlama (USB seri, satır başına JSON) ----------------
 static void sendHello() {
-  Serial.println("{\"type\":\"hello\",\"dev\":\"WifiRadar\",\"fw\":\"1.8\",\"chip\":\"esp32s3\"}");
+  Serial.println("{\"type\":\"hello\",\"dev\":\"WifiRadar\",\"fw\":\"1.9\",\"chip\":\"esp32s3\"}");
 }
 
 static void jsonEsc(const char* in, char* out, size_t n) {
@@ -963,6 +1011,7 @@ void loop() {
         // paket azsa bu tavana kadar artirilir, boldaysa azaltilir. Hepsi TX_MAX_QDBM ile sinirli.
         int r = targetRssi;
         int ceil = r > -55 ? 8 : (r > -70 ? 20 : TX_MAX_QDBM);
+        if (ppsShown < 10) ceil = TX_MAX_QDBM;       // paket yoksa sinira kadar dene
         int q = txQ;
         if (ppsShown < 20) q += 8; else if (ppsShown > 40) q -= 4;
         if (q > ceil) q = ceil;
