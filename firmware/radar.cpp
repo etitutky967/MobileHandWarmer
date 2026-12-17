@@ -45,9 +45,12 @@
 #define OLED_ADDR 0x3C        // bazı modüller 0x3D
 
 #define PROBE_INTERVAL_MS 33  // ~30 yoklama/sn (isi icin 50 -> 30)
-#define TX_POWER_QDBM 44      // baslangic verici gucu, 0.25 dBm birimi: 44 = 11 dBm (varsayilan ~20 dBm)
-#define TX_MIN_QDBM 44        // uyarlamali guc alt siniri (11 dBm)
-#define TX_MAX_QDBM 68        // ust sinir (17 dBm) - modem uzaksa paket gelsin diye
+#define TX_POWER_QDBM 20      // baslangic verici gucu: 5 dBm (0.25 dBm birimi)
+#define TX_MIN_QDBM 8         // uyarlamali guc alt siniri (2 dBm, ESP-IDF minimumu)
+#define TX_MAX_QDBM 34        // KESIN UST SINIR: 8.5 dBm. Hicbir kod yolu bunu asamaz (setTx kirpar).
+                              // ESP-IDF: deger 0.25 dBm birimi, gecerli aralik [8, 84] = 2..20 dBm;
+                              // WiFi baslamadan once PHY init verisi (varsayilan 20 dBm) gecerli oldugu
+                              // icin sinir her esp_wifi_start()'tan HEMEN sonra yeniden uygulanir.
 #define CPU_MHZ 160           // 240 -> 160 MHz, hesap yuku icin yeterli
 
 // ---- Termal koruma (cip ici sicaklik sensoru, die sicakligi) ----
@@ -85,6 +88,15 @@ static char targetSsid[33] = {0};
 static volatile float dieTemp = NAN;   // cip sicakligi (termal gorev yazar)
 static uint32_t ppsShown = 0;
 static volatile int txQ = TX_POWER_QDBM;   // anlik verici gucu (0.25 dBm)
+
+// Tek giris noktasi: verici gucunu her zaman [TX_MIN_QDBM, TX_MAX_QDBM] araligina kirpar.
+static void setTx(int q) {
+  if (q < TX_MIN_QDBM) q = TX_MIN_QDBM;
+  if (q > TX_MAX_QDBM) q = TX_MAX_QDBM;
+  esp_wifi_set_max_tx_power((int8_t)q);
+  int8_t actual = 0;
+  if (esp_wifi_get_max_tx_power(&actual) == ESP_OK) txQ = actual; else txQ = q;
+}
 static volatile int targetRssi = 0;
 
 // ---------- CSI callback (WiFi task'ında çalışır: hafif tut) ----------
@@ -99,7 +111,9 @@ static void csiCb(void*, wifi_csi_info_t* info) {
     float a = sqrtf(im * im + re * re);
     p.amp[i] = a > 255 ? 255 : (uint8_t)a;
   }
-  targetRssi = (targetRssi * 7 + info->rx_ctrl.rssi) / 8;
+  static float rs = 0;
+  int8_t r8 = info->rx_ctrl.rssi;
+  if (r8 < 0 && r8 > -100) { rs = (rs == 0) ? r8 : rs * 0.95f + r8 * 0.05f; targetRssi = (int)lroundf(rs); }
   xQueueSend(csiQ, &p, 0);
   pktCount = pktCount + 1;
 }
@@ -545,13 +559,14 @@ static void radioStopLocked() {
 
 static void radioStartLocked() {
   if (esp_wifi_start() != ESP_OK) return;
+  setTx(txQ);                                // tam guc aninin olmamasi icin hemen
   esp_wifi_set_promiscuous_rx_cb(promiscNoop);
   wifi_promiscuous_filter_t flt = {};
   flt.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT | WIFI_PROMIS_FILTER_MASK_DATA;
   esp_wifi_set_promiscuous_filter(&flt);
   esp_wifi_set_promiscuous(true);
   esp_wifi_set_channel(targetCh, WIFI_SECOND_CHAN_NONE);
-  esp_wifi_set_max_tx_power(txQ);
+  setTx(txQ);
   esp_wifi_set_csi(true);
   radioOn = true;
   probeEnabled = true;
@@ -710,7 +725,7 @@ static void drawThermal() {
 
 // ---------------- Uygulamaya raporlama (USB seri, satır başına JSON) ----------------
 static void sendHello() {
-  Serial.println("{\"type\":\"hello\",\"dev\":\"WifiRadar\",\"fw\":\"1.6\",\"chip\":\"esp32s3\"}");
+  Serial.println("{\"type\":\"hello\",\"dev\":\"WifiRadar\",\"fw\":\"1.7\",\"chip\":\"esp32s3\"}");
 }
 
 static void jsonEsc(const char* in, char* out, size_t n) {
@@ -784,13 +799,14 @@ void setup() {
   sendHello();
   while (thermalTrip) { if (shutdownReq) doThermalShutdown(); drawThermal(); sendState(); delay(100); }
   WiFi.mode(WIFI_STA);
+  setTx(TX_POWER_QDBM);                     // TARAMADAN ONCE gucu sinirla (varsayilan 20 dBm idi)
   radioOn = true;
   WiFi.setSleep(false);
   WiFi.disconnect();
   msg("WiFi yayini araniyor", "(baglanmadan)");
   for (;;) {
     while (thermalTrip) { if (shutdownReq) doThermalShutdown(); drawThermal(); sendState(); delay(100); }
-    if (!radioOn) { esp_wifi_start(); radioOn = true; }
+    if (!radioOn) { esp_wifi_start(); setTx(txQ); radioOn = true; }
     if (loadSavedTarget()) break;           // odada daha once kalibre edildiyse ayni agi kullan
     if (pickTarget()) break;
     msg("Yakinda WiFi yok", "5 sn sonra tekrar");
@@ -804,7 +820,7 @@ void setup() {
   if (!thermalTrip) {
     startCsi();
     startSensingRadio();
-    esp_wifi_set_max_tx_power(txQ);
+    setTx(txQ);
   } else {
     // tam bu sirada isindiysa: CSI ayarini yap ama radyoyu kapali birak
     startCsi(); startSensingRadio(); radioStopLocked();
@@ -868,10 +884,14 @@ void loop() {
     if (++txTick >= 3) {
       txTick = 0;
       if (radioOn && !thermalTrip && sensingReady && xSemaphoreTake(radioMtx, 0) == pdTRUE) {
+        // Kaynak yakinsa (guclu sinyal) cok az guc yeter: tavan sinyale gore belirlenir,
+        // paket azsa bu tavana kadar artirilir, boldaysa azaltilir. Hepsi TX_MAX_QDBM ile sinirli.
+        int r = targetRssi;
+        int ceil = r > -55 ? 8 : (r > -70 ? 20 : TX_MAX_QDBM);
         int q = txQ;
-        if (ppsShown < 20 && q < TX_MAX_QDBM) q = min(q + 8, TX_MAX_QDBM);
-        else if (ppsShown > 45 && q > TX_MIN_QDBM) q = max(q - 4, TX_MIN_QDBM);
-        if (q != txQ) { txQ = q; esp_wifi_set_max_tx_power(q); }
+        if (ppsShown < 20) q += 8; else if (ppsShown > 40) q -= 4;
+        if (q > ceil) q = ceil;
+        if (q != txQ) setTx(q);
         xSemaphoreGive(radioMtx);
       }
     }
