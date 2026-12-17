@@ -86,6 +86,8 @@ static volatile uint32_t pktCount = 0;
 static volatile bool radioOn = false;      // verici/alici su an acik mi
 static volatile bool thermalTrip = false;  // termal koruma devrede (yalniz thermalTask yazar)
 static volatile bool probeEnabled = false;
+static volatile bool idleMode = false;     // "FF YAMS" animasyon modu: WiFi kapali, restart'a kadar
+static uint32_t idleSince = 0;
 
 static uint8_t targetCh = 1;
 static char targetSsid[33] = {0};
@@ -406,50 +408,60 @@ static void drawRadar() {
 }
 
 // ---------------- Acilis animasyonu ----------------
-static void bootSplash() {
+struct SplBub { float x, y, v, ph; };
+static SplBub splBub[7];
+static bool splInit = false;
+
+// Tek kare ciz. t: animasyon basindan beri ms. loopMode: yazi tamamlaninca durur, su/baloncuk surer,
+// her 10 sn'de yazi animasyonu bastan oynar.
+static void drawSplashFrame(uint32_t t, bool loopMode) {
   if (!oledOk) return;
   const char* l1 = "Diving into";
   const char* l2 = "FF YAMS";
-  struct Bub { float x, y, v, ph; };
-  Bub bub[7];
-  for (int i = 0; i < 7; i++) bub[i] = { (float)(8 + i * 17), (float)(64 + i * 5), 0.5f + (i % 3) * 0.25f, i * 1.3f };
+  if (!splInit) {
+    for (int i = 0; i < 7; i++) splBub[i] = { (float)(8 + i * 17), (float)(64 + i * 5), 0.5f + (i % 3) * 0.25f, i * 1.3f };
+    splInit = true;
+  }
+  uint32_t tt = loopMode ? (t % 10000) : t;    // yazi efekti dongusu
+  oled.clearDisplay();
+  oled.setTextColor(SSD1306_WHITE);
+  int n1 = min((int)strlen(l1), (int)(tt / 45));
+  oled.setTextSize(1);
+  int w1 = strlen(l1) * 6;
+  oled.setCursor((128 - w1) / 2, 2);
+  for (int i = 0; i < n1; i++) oled.print(l1[i]);
+  if (n1 < (int)strlen(l1) && ((tt / 120) & 1)) oled.print('_');
+  if (tt > 450) {
+    int yy = 14 - max(0, (int)(700 - (int)tt) / 40);
+    oled.setTextSize(2);
+    oled.setCursor((128 - 7 * 12) / 2, yy);
+    oled.print(l2);
+  }
+  float ts = t * 0.006f;
+  int prevY = 0;
+  for (int x = 0; x < 128; x++) {
+    int y = 44 + (int)lroundf(2.5f * sinf(x * 0.12f + ts) + 1.2f * sinf(x * 0.31f - ts * 1.7f));
+    if (x) oled.drawLine(x - 1, prevY, x, y, SSD1306_WHITE);
+    prevY = y;
+    if (((x + (int)(t / 60)) % 6) == 0) oled.drawPixel(x, y + 6 + (x % 3), SSD1306_WHITE);
+  }
+  for (int i = 0; i < 7; i++) {
+    SplBub& b = splBub[i];
+    b.y -= b.v * 1.6f;
+    if (b.y < 44) { b.y = 64 + (i * 7) % 10; b.x = 6 + ((i * 37 + t / 13) % 116); }
+    int bx = (int)(b.x + 2.0f * sinf(b.ph + t * 0.008f));
+    oled.drawCircle(bx, (int)b.y, (i % 3 == 0) ? 2 : 1, SSD1306_WHITE);
+  }
+  oled.display();
+}
+
+static void bootSplash() {
+  if (!oledOk) return;
   uint32_t t0 = millis();
   for (;;) {
     uint32_t t = millis() - t0;
     if (t > 2600) break;
-    oled.clearDisplay();
-    oled.setTextColor(SSD1306_WHITE);
-    // 1. satir: daktilo efekti
-    int n1 = min((int)strlen(l1), (int)(t / 45));
-    oled.setTextSize(1);
-    int w1 = strlen(l1) * 6;
-    oled.setCursor((128 - w1) / 2, 2);
-    for (int i = 0; i < n1; i++) oled.print(l1[i]);
-    if (n1 < (int)strlen(l1) && ((t / 120) & 1)) oled.print('_');
-    // 2. satir: buyuk yazi, ustten kayarak gelir
-    if (t > 450) {
-      int yy = 14 - max(0, (int)(700 - (int)t) / 40);
-      oled.setTextSize(2);
-      oled.setCursor((128 - 7 * 12) / 2, yy);
-      oled.print(l2);
-    }
-    // alt: dalgali su yuzeyi + baloncuklar
-    float ts = t * 0.006f;
-    int prevY = 0;
-    for (int x = 0; x < 128; x++) {
-      int y = 44 + (int)lroundf(2.5f * sinf(x * 0.12f + ts) + 1.2f * sinf(x * 0.31f - ts * 1.7f));
-      if (x) oled.drawLine(x - 1, prevY, x, y, SSD1306_WHITE);
-      prevY = y;
-      if (((x + (int)(t / 60)) % 6) == 0) oled.drawPixel(x, y + 6 + (x % 3), SSD1306_WHITE);   // su dokusu
-    }
-    for (int i = 0; i < 7; i++) {
-      Bub& b = bub[i];
-      b.y -= b.v * 1.6f;
-      if (b.y < 44) { b.y = 64 + (i * 7) % 10; b.x = 6 + ((i * 37 + t / 13) % 116); }
-      int bx = (int)(b.x + 2.0f * sinf(b.ph + t * 0.008f));
-      oled.drawCircle(bx, (int)b.y, (i % 3 == 0) ? 2 : 1, SSD1306_WHITE);
-    }
-    oled.display();
+    drawSplashFrame(t, false);
     delay(16);
   }
 }
@@ -765,7 +777,7 @@ static void thermalTask(void*) {
         if (millis() - coolSinceMs >= T_RESUME_HOLD_MS) {
           if (xSemaphoreTake(radioMtx, pdMS_TO_TICKS(2000)) == pdTRUE) {
             if (thermalStage == 2) stage2Undo = true;
-            if (sensingReady && !radioOn) radioStartLocked();
+            if (sensingReady && !radioOn && !idleMode) radioStartLocked();
             thermalTrip = false;
             thermalStage = 0;
             thermalReason = 0;
@@ -847,7 +859,7 @@ static void drawThermal() {
 
 // ---------------- Uygulamaya raporlama (USB seri, satır başına JSON) ----------------
 static void sendHello() {
-  Serial.println("{\"type\":\"hello\",\"dev\":\"WifiRadar\",\"fw\":\"1.9\",\"chip\":\"esp32s3\"}");
+  Serial.println("{\"type\":\"hello\",\"dev\":\"WifiRadar\",\"fw\":\"2.0\",\"chip\":\"esp32s3\"}");
 }
 
 static void jsonEsc(const char* in, char* out, size_t n) {
@@ -862,7 +874,7 @@ static void jsonEsc(const char* in, char* out, size_t n) {
 
 static float distNorm();
 static void sendState() {
-  const char* ph = thermalTrip ? "thermal" : scanning ? "scan" : phase == SELECT ? "select" : phase == BASELINE ? "baseline" : "run";
+  const char* ph = thermalTrip ? "thermal" : idleMode ? "idle" : scanning ? "scan" : phase == SELECT ? "select" : phase == BASELINE ? "baseline" : "run";
   float cal = phase == RUN ? 1.0f : (float)((phase == SELECT ? phaseCnt : N_SELECT + phaseCnt)) / (N_SELECT + N_BASE);
   float thr = phase == RUN ? threshold : 0, ratio = phase == RUN ? mvNow / threshold : 0;
   uint32_t now = millis();
@@ -885,12 +897,40 @@ static void handleCommands() {
       line[len] = 0;
       if (!strcmp(line, "hello")) sendHello();
       else if (!strcmp(line, "ttest")) simHotUntil = millis() + 20000;
+      else if (!strcmp(line, "recal") && idleMode) { }
       else if (!strcmp(line, "recal")) { resetCalib(); memset(echo, 0, sizeof(echo)); }
       else if (!strcmp(line, "rescan") && thermalTrip) { /* termal korumada yeniden tarama yok */ }
       else if (!strcmp(line, "rescan")) { clearSavedCalib(); msg("Kaynak ag", "yeniden seciliyor"); delay(300); ESP.restart(); }
       len = 0;
     } else if (len < 31) line[len++] = c;
   }
+}
+
+// Algilamayi kapatip animasyon moduna gec (restart'a kadar).
+static void enterIdle(bool noPackets) {
+  if (idleMode) return;
+  if (noPackets) {
+    Serial.println("{\"type\":\"event\",\"ev\":\"no_packets\"}");
+    if (oledOk) {
+      oled.invertDisplay(false);
+      oled.clearDisplay(); oled.setTextColor(SSD1306_WHITE);
+      oled.setTextSize(2); oled.setCursor(22, 8); oled.print("OLMADI");
+      oled.setTextSize(1);
+      oled.setCursor(0, 34); oled.print("30 sn hic paket yok");
+      oled.setCursor(0, 46); oled.print("Kaynak CSI vermiyor");
+      oled.setCursor(0, 56); oled.print("Yeniden: RST tusu");
+      oled.display();
+    }
+    for (int i = 0; i < 30; i++) { esp_task_wdt_reset(); delay(100); }
+  }
+  idleMode = true;
+  if (xSemaphoreTake(radioMtx, pdMS_TO_TICKS(2000)) == pdTRUE) {
+    if (radioOn) radioStopLocked();
+    xSemaphoreGive(radioMtx);
+  }
+  humanPresent = false; lastHumanMs = 0;
+  idleSince = millis();
+  Serial.println("{\"type\":\"event\",\"ev\":\"idle\"}");
 }
 
 void setup() {
@@ -985,7 +1025,7 @@ void loop() {
   if (pendingLoadedEv) { pendingLoadedEv = false; Serial.println("{\"type\":\"event\",\"ev\":\"calibration_loaded\"}"); }
 
   CsiPkt p;
-  if (thermalTrip) {
+  if (thermalTrip || idleMode) {
     while (xQueueReceive(csiQ, &p, 0) == pdTRUE) {}
     humanPresent = false; lastHumanMs = 0;
   } else {
@@ -1002,6 +1042,11 @@ void loop() {
   uint32_t now = millis();
   if (now - lastPps >= 1000) {
     ppsShown = pktCount - lastCnt; lastCnt = pktCount; lastPps = now;
+    // 30 sn boyunca hic paket yoksa: "olmadi" de, animasyon moduna gec
+    static uint8_t zeroSec = 0;
+    if (!idleMode && !thermalTrip && sensingReady && radioOn && ppsShown == 0) { if (zeroSec < 255) zeroSec++; }
+    else zeroSec = 0;
+    if (zeroSec >= 30) { zeroSec = 0; enterIdle(true); }
     // Uyarlamali verici gucu: paket azsa (modem uzak) artir, boldaysa azalt (daha az isi)
     static uint8_t txTick = 0;
     if (++txTick >= 3) {
@@ -1025,10 +1070,12 @@ void loop() {
   // BOOT tusu: basip birak -> kalibrasyonu iptal et, EN YAKIN (en guclu) yayini ara, onunla kalibre et
   // (telefon/bilgisayar hotspot'unu karta yakin acip bu tusa basman yeterli)
   static uint32_t pressT = 0;
+  static bool longDone = false;
   if (digitalRead(RECAL_PIN) == LOW) {
-    if (!pressT) pressT = now;
+    if (!pressT) { pressT = now; longDone = false; }
+    if (!longDone && now - pressT >= 3000) { longDone = true; enterIdle(false); }   // 3 sn: animasyon modu
   } else {
-    if (pressT && now - pressT > 80) {          // 80 ms parazit filtresi
+    if (pressT && !longDone && !idleMode && now - pressT > 80) {   // kisa basis (80 ms parazit filtresi)
       clearSavedCalib();
       msg("En yakin kaynak", "araniyor...");
       delay(700);
@@ -1038,9 +1085,10 @@ void loop() {
   }
 
   static uint32_t lastDraw = 0;
-  if (now - lastDraw >= ((phase == RUN && !thermalTrip) ? 33 : 100)) {   // radar 30 kare/sn, diger ekranlar 10
+  if (now - lastDraw >= (((phase == RUN || idleMode) && !thermalTrip) ? 33 : 100)) {   // radar 30 kare/sn, diger ekranlar 10
     lastDraw = now;
     if (thermalTrip) drawThermal();
+    else if (idleMode) { if (oledOk) oled.invertDisplay(false); drawSplashFrame(now - idleSince, true); }
     else { if (oledOk) oled.invertDisplay(false); if (phase == RUN) drawRadar(); else drawCalib(); }
   }
   delay(5);   // bosta islemciyi uyut; CSI kuyrugu bu sure icin fazlasiyla buyuk

@@ -28,13 +28,16 @@
     select: 'Kaynak seçiliyor',
     baseline: 'Temel ölçüm alınıyor',
     run: 'Hazır',
-    thermal: 'Termal koruma — soğuyor'
+    thermal: 'Termal koruma — soğuyor',
+    idle: 'Animasyon modu (algılama kapalı)'
   };
 
   var EVENT_LABEL = {
     human_in: ['İnsan girdi', 'ev-in'],
     human_out: ['İnsan çıktı', 'ev-out'],
     calibrated: ['Kalibrasyon bitti', 'ev-cal'],
+    no_packets: ['30 sn paket yok — olmadı', 'ev-out'],
+    idle: ['FF YAMS animasyon modu', 'ev-cal'],
     calibration_loaded: ['Kayıtlı kalibrasyon yüklendi', 'ev-cal'],
     thermal_stage2: ['Termal kademe 2: USB kesildi', 'ev-out'],
     thermal_poweroff: ['Termal kademe 3: çip kapatıldı', 'ev-out'],
