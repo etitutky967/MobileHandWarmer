@@ -37,6 +37,7 @@ class MainActivity : ComponentActivity() {
                     onRescan = { link.send("rescan") },
                     onRecal = { link.send("recal") },
                     onDemoChange = { link.setDemo(it) },
+                    onTtest = { link.send("ttest") },
                 )
             }
         }

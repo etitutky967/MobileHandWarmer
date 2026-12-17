@@ -450,6 +450,11 @@ body {
 .oled-frame{background:#05070a;border:1px solid #232830;border-radius:14px;padding:14px;display:flex;justify-content:center}
 #oled{width:100%;max-width:512px;aspect-ratio:2/1;image-rendering:pixelated;image-rendering:crisp-edges;background:#000;border-radius:4px;box-shadow:0 0 24px rgba(90,200,250,.12)}
 
+.thermal{margin:0 auto 12px;max-width:1240px;padding:16px 20px;border-radius:24px;background:#3a0d0d;border:1px solid #FF5C5C;color:#ffd6d6;display:flex;gap:14px;align-items:center;flex-wrap:wrap;animation:tblink 1s steps(2,start) infinite}
+.thermal strong{color:#FF5C5C;font-size:20px;letter-spacing:.04em}
+@keyframes tblink{50%{background:#15181D;border-color:#7a2a2a}}
+.hot{color:#FFB547}.vhot{color:#FF5C5C}
+
 </style>
 </head>
 <body>
@@ -464,6 +469,11 @@ body {
   </header>
 
   <div class="banner" id="banner" hidden>Bu pencere USB'ye doğrudan erişemiyor. Bilgisayarda <b>WifiRadar-Ac.bat</b> ile aç (her tarayıcıda çalışır); telefonda WifiRadar uygulamasını kullan.</div>
+
+  <div class="thermal" id="thermal" hidden>
+    <strong>TERMAL KORUMA</strong>
+    <span id="thermalText">WiFi algılama kapatıldı, kart soğuyor.</span>
+  </div>
 
   <main class="grid">
 
@@ -546,12 +556,13 @@ body {
         <span class="tag tag-demo" id="demoTag" hidden>DEMO</span>
       </div>
       <div class="devline"><span class="dot" id="devDot"></span><span id="devText">Bağlantı yok</span></div>
-      <p class="sub">Çalışma süresi <span class="num" id="uptime">—</span></p>
+      <p class="sub">Çalışma süresi <span class="num" id="uptime">—</span> · Çip <span class="num" id="chipTemp">—</span></p>
       <p class="log" id="logLine"></p>
       <div class="btns">
         <button class="btn btn-primary" id="btnConnect">Bağlan</button>
         <button class="btn" id="btnRescan" disabled>Kaynağı değiştir</button>
         <button class="btn" id="btnDemo" aria-pressed="false">Demo</button>
+        <button class="btn" id="btnTtest">Termal testi</button>
       </div>
     </section>
 
@@ -1372,6 +1383,7 @@ class WifiRadarLink {
       }
       this.dispDist += (this.targetDist - this.dispDist) * (1 - Math.exp(-dt / 250));
       if (!stale) this.cal = clamp(Number(st.cal) || 0, 0, 1);
+      this.thermal = !stale && (st.phase === 'thermal' || st.thermal === 1);
 
       // Sweep: 1 revolution per SWEEP_MS, starts at top, runs clockwise.
       var frac = (now % SWEEP_MS) / SWEEP_MS;
@@ -1508,7 +1520,7 @@ class WifiRadarLink {
       ctx.textBaseline = 'middle';
       var py = c + S * 0.16;
       if (calibrating) {
-        var label = 'Kalibrasyon %' + Math.round(this.cal * 100);
+        var label = this.thermal ? 'Termal koruma · algılama kapalı' : 'Kalibrasyon %' + Math.round(this.cal * 100);
         var tw = ctx.measureText(label).width;
         ctx.fillStyle = 'rgba(21,24,29,0.88)';
         roundRect(ctx, c - tw / 2 - 8, py - fpx * 0.75, tw + 16, fpx * 1.5, fpx * 0.4);
@@ -1563,6 +1575,17 @@ class OledMirror {
     g.fillStyle = '#000'; g.fillRect(0, 0, 128, 64);
     g.fillStyle = '#d6f0ff'; g.font = '8px monospace'; g.textBaseline = 'alphabetic';
     if (!s || Date.now() - this.at > 2000) { this.text('USB baglantisi yok', 4, 28); return; }
+    if (s.phase === 'thermal' || s.thermal === 1) {
+      const blink = (Date.now() / 400 | 0) & 1;
+      g.fillStyle = blink ? '#d6f0ff' : '#000'; g.fillRect(0, 0, 128, 64);
+      g.fillStyle = blink ? '#000' : '#d6f0ff';
+      g.font = 'bold 15px monospace'; g.fillText('TERMAL', 10, 14); g.fillText('KORUMA', 10, 31);
+      g.font = '8px monospace';
+      this.text(s.treason === 2 ? 'Sensor okunamadi!' : 'Cip: ' + (+s.temp).toFixed(1) + ' C (>80)', 0, 36);
+      this.text('WiFi algilama kapali', 0, 46);
+      this.text(s.tcool ? 'Soguyor... ' + s.tcool + 's' : 'Devam: <65 C, 30 sn', 0, 56);
+      return;
+    }
     if (s.phase === 'scan') { this.text('WiFi yayini araniyor', 0, 20); this.text('(baglanmadan)', 0, 32); return; }
     if (s.phase !== 'run') {
       this.text('KALIBRASYON', 0, 0); this.text('Hareket etme ya da', 0, 14); this.text('odadan cik...', 0, 24);
@@ -1625,13 +1648,16 @@ class OledMirror {
     scan: 'WiFi kaynağı aranıyor',
     select: 'Kaynak seçiliyor',
     baseline: 'Temel ölçüm alınıyor',
-    run: 'Hazır'
+    run: 'Hazır',
+    thermal: 'Termal koruma — soğuyor'
   };
 
   var EVENT_LABEL = {
     human_in: ['İnsan girdi', 'ev-in'],
     human_out: ['İnsan çıktı', 'ev-out'],
     calibrated: ['Kalibrasyon bitti', 'ev-cal'],
+    thermal_shutdown: ['Termal koruma: algılama kapatıldı', 'ev-out'],
+    thermal_resume: ['Soğudu: algılama devam ediyor', 'ev-cal'],
     object: ['Nesne filtrelendi', 'ev-obj']
   };
 
@@ -1894,6 +1920,7 @@ class OledMirror {
     renderAll();
     radar.update(s);
     oled.update(s);
+    renderThermal(s);
   });
 
   link.on('status', function (st) {
@@ -1937,6 +1964,24 @@ class OledMirror {
     if (!conn.connected) return;
     if (!window.confirm('Kaynak değiştirilsin mi? Cihaz yeniden başlayacak.')) return;
     link.send('rescan');
+  });
+
+  function renderThermal(s) {
+    var t = Number(s.temp);
+    var ct = $('chipTemp');
+    if (t > 0) { ct.textContent = t.toFixed(1) + ' °C'; ct.className = 'num' + (t >= 80 ? ' vhot' : t >= 70 ? ' hot' : ''); }
+    var on = s.thermal === 1 || s.phase === 'thermal';
+    $('thermal').hidden = !on;
+    if (on) {
+      $('thermalText').textContent = (s.treason === 2 ? 'Sıcaklık sensörü okunamadı (güvenli mod). ' : 'Çip ' + (t > 0 ? t.toFixed(1) : '?') + ' °C. ')
+        + 'WiFi algılama kapatıldı. ' + (s.tcool ? 'Soğuyor: ' + s.tcool + '/30 sn (65 °C altı).' : '65 °C altına inip 30 sn kalınca devam edecek.');
+    }
+  }
+
+  $('btnTtest').addEventListener('click', function () {
+    if (!conn.connected) { showLog('Termal testi için ESP bağlı olmalı.'); return; }
+    link.send('ttest');
+    showLog('Termal testi: 20 sn sahte yüksek sıcaklık gönderildi. Koruma devreye girip sonra kendiliğinden çıkmalı (~1 dk).');
   });
 
   $('btnDemo').addEventListener('click', function () {

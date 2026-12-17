@@ -29,6 +29,8 @@
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
 #include "esp_wifi.h"
+#include "driver/temperature_sensor.h"
+#include "esp_task_wdt.h"
 #include <math.h>
 
 // ---------------- KULLANICI AYARLARI ----------------
@@ -44,6 +46,13 @@
 #define PROBE_INTERVAL_MS 33  // ~30 yoklama/sn (isi icin 50 -> 30)
 #define TX_POWER_QDBM 44      // verici gucu, 0.25 dBm birimi: 44 = 11 dBm (varsayilan ~20 dBm)
 #define CPU_MHZ 160           // 240 -> 160 MHz, hesap yuku icin yeterli
+
+// ---- Termal koruma (cip ici sicaklik sensoru, die sicakligi) ----
+#define T_WARN    70.0f       // uyari (OLED'de SICAK)
+#define T_TRIP    80.0f       // WiFi algilamayi kapat
+#define T_RESUME  65.0f       // bunun altina inip...
+#define T_RESUME_HOLD_MS 30000 // ...30 sn kalinca algilamaya don
+#define WDT_TIMEOUT_MS 5000   // termal gorev ya da ana dongu donarsa donanim bekcisi resetler
 #define MV_WINDOW 50          // hareketli varyans penceresi (paket)
 #define THRESH_K 2.5f         // eşik çarpanı (yanlış alarm çoksa 3.0 yap)
 #define HOLD_MS 4000          // son insan hareketinden sonra "VAR" kalma süresi
@@ -66,6 +75,7 @@ struct CsiPkt { uint8_t amp[N_SC]; };
 static QueueHandle_t csiQ;
 static uint8_t routerMac[6];
 static volatile uint32_t pktCount = 0;
+static volatile float dieTemp = NAN;   // cip sicakligi (termal gorev yazar)
 static uint32_t ppsShown = 0;
 static volatile int targetRssi = 0;
 
@@ -296,7 +306,8 @@ static void drawRadar() {
   oled.print(humanPresent ? "INSAN: VAR" : "INSAN: YOK");
   uint32_t now = millis();
   oled.setCursor(80, 0);
-  if (lastObjectMs && now - lastObjectMs < 1500) oled.print("NESNE x");
+  if (!isnan(dieTemp) && dieTemp >= T_WARN) oled.printf("SICAK%2.0f", (float)dieTemp);
+  else if (lastObjectMs && now - lastObjectMs < 1500) oled.print("NESNE x");
   else oled.printf("%3lupps", (unsigned long)ppsShown);
 
   // Mesafe halkaları (noktalı) + taban çizgisi
@@ -383,9 +394,14 @@ static void buildProbe() {
   probeLen = k;
 }
 
+static volatile bool radioOn = false;      // verici/alici su an acik mi
+static volatile bool thermalTrip = false;  // termal koruma devrede (yalniz thermalTask yazar)
+static volatile bool probeEnabled = false;
+
 static void probeTask(void*) {
   for (;;) {
-    esp_wifi_80211_tx(WIFI_IF_STA, probeFrame, probeLen, true);
+    if (probeEnabled && radioOn && !thermalTrip)
+      esp_wifi_80211_tx(WIFI_IF_STA, probeFrame, probeLen, true);
     vTaskDelay(pdMS_TO_TICKS(PROBE_INTERVAL_MS));
   }
 }
@@ -398,7 +414,9 @@ static void startSensingRadio() {
   esp_wifi_set_promiscuous(true);
   esp_wifi_set_channel(targetCh, WIFI_SECOND_CHAN_NONE);
   buildProbe();
-  xTaskCreatePinnedToCore(probeTask, "probe", 3072, nullptr, 2, nullptr, 0);
+  static bool created = false;
+  if (!created) { xTaskCreatePinnedToCore(probeTask, "probe", 3072, nullptr, 2, nullptr, 0); created = true; }
+  probeEnabled = true;
 }
 
 static void startCsi() {
@@ -422,9 +440,139 @@ static void msg(const char* a, const char* b = "") {
   oled.display();
 }
 
+// ---------------- Termal koruma ----------------
+// Tasarim: ayri, en yuksek oncelikli gorev; ana donguye bagimli degil.
+//  - Sicaklik >= T_TRIP  -> vericiyi/alicıyi kapatir (kart calismaya, USB ve OLED'e devam eder)
+//  - Sensor 3 kez ust uste okunamaz/sacma deger verirse -> SICAK varsayilir (fail-safe)
+//  - Bu gorev ya da ana dongu 5 sn takilirsa -> gorev bekcisi (TWDT) karti resetler;
+//    acilista WiFi'den once sicaklik kontrol edilir, sicaksa WiFi acilmaz.
+static temperature_sensor_handle_t tsens = nullptr;
+static volatile int thermalReason = 0;          // 1 = sicaklik, 2 = sensor hatasi
+static volatile uint32_t coolSinceMs = 0;
+static volatile uint8_t pendingThermalEv = 0;   // 1 shutdown, 2 resume (ana dongu yazdirir)
+static volatile bool sensingReady = false;      // hedef ag secildi, CSI ayarli
+static volatile bool needRecal = false;
+static volatile uint32_t simHotUntil = 0;     // "ttest" komutu: gercek yolu sahte sicaklikla dener
+static SemaphoreHandle_t radioMtx;
+
+static bool readTemp(float& t) {
+  if (!tsens) return false;
+  float v;
+  if (temperature_sensor_get_celsius(tsens, &v) != ESP_OK) return false;
+  if (!(v > -20.0f && v < 130.0f)) return false;   // NaN ve sacma degerleri reddet
+  t = v;
+  return true;
+}
+
+static void radioStopLocked() {
+  probeEnabled = false;
+  vTaskDelay(pdMS_TO_TICKS(2 * PROBE_INTERVAL_MS));   // devam eden gonderim bitsin
+  esp_wifi_set_csi(false);
+  esp_wifi_set_promiscuous(false);
+  esp_wifi_stop();                                    // RF tamamen kapali: asil isi kaynagi
+  radioOn = false;
+}
+
+static void radioStartLocked() {
+  if (esp_wifi_start() != ESP_OK) return;
+  esp_wifi_set_promiscuous_rx_cb(promiscNoop);
+  wifi_promiscuous_filter_t flt = {};
+  flt.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT | WIFI_PROMIS_FILTER_MASK_DATA;
+  esp_wifi_set_promiscuous_filter(&flt);
+  esp_wifi_set_promiscuous(true);
+  esp_wifi_set_channel(targetCh, WIFI_SECOND_CHAN_NONE);
+  esp_wifi_set_max_tx_power(TX_POWER_QDBM);
+  esp_wifi_set_csi(true);
+  radioOn = true;
+  probeEnabled = true;
+  needRecal = true;   // ortam ve isi degisti: yeniden kalibre et
+}
+
+static void thermalTask(void*) {
+  esp_task_wdt_add(NULL);
+  int errs = 0;
+  for (;;) {
+    esp_task_wdt_reset();
+    float t;
+    if (readTemp(t)) {
+      errs = 0;
+      if (simHotUntil && (int32_t)(simHotUntil - millis()) > 0) t = T_TRIP + 5.0f;   // test
+      dieTemp = t;
+    }
+    else if (errs < 100) errs++;
+    bool sensorBad = errs >= 3;
+    bool hot = sensorBad || (!isnan(dieTemp) && dieTemp >= T_TRIP);
+
+    if (!thermalTrip && hot) {
+      thermalReason = sensorBad ? 2 : 1;
+      thermalTrip = true;               // once bayrak: diger gorevler hemen geri cekilir
+      if (xSemaphoreTake(radioMtx, pdMS_TO_TICKS(2000)) == pdTRUE) {
+        if (radioOn) radioStopLocked();
+        xSemaphoreGive(radioMtx);
+      } else {
+        // kilit alinamadi: yine de RF'i durdur (bayrak zaten set, probe gondermiyor)
+        esp_wifi_set_csi(false); esp_wifi_stop(); radioOn = false;
+      }
+      coolSinceMs = 0;
+      pendingThermalEv = 1;
+    } else if (thermalTrip) {
+      if (!sensorBad && !isnan(dieTemp) && dieTemp < T_RESUME) {
+        if (!coolSinceMs) coolSinceMs = millis() | 1;
+        if (millis() - coolSinceMs >= T_RESUME_HOLD_MS) {
+          if (xSemaphoreTake(radioMtx, pdMS_TO_TICKS(2000)) == pdTRUE) {
+            if (sensingReady && !radioOn) radioStartLocked();
+            thermalTrip = false;
+            thermalReason = 0;
+            coolSinceMs = 0;
+            pendingThermalEv = 2;
+            xSemaphoreGive(radioMtx);
+          }
+        }
+      } else {
+        coolSinceMs = 0;
+      }
+    }
+    vTaskDelay(pdMS_TO_TICKS(500));
+  }
+}
+
+static void thermalInit() {
+  radioMtx = xSemaphoreCreateMutex();
+  temperature_sensor_config_t cfg = TEMPERATURE_SENSOR_CONFIG_DEFAULT(20, 100);
+  if (temperature_sensor_install(&cfg, &tsens) == ESP_OK) temperature_sensor_enable(tsens);
+  else tsens = nullptr;                    // okunamaz -> 1.5 sn icinde fail-safe devreye girer
+  esp_task_wdt_config_t w = {};
+  w.timeout_ms = WDT_TIMEOUT_MS;
+  w.idle_core_mask = 0;
+  w.trigger_panic = true;                  // panik -> reset
+  if (esp_task_wdt_reconfigure(&w) != ESP_OK) esp_task_wdt_init(&w);
+  xTaskCreatePinnedToCore(thermalTask, "thermal", 3072, nullptr, configMAX_PRIORITIES - 1, nullptr, 1);
+  vTaskDelay(pdMS_TO_TICKS(700));          // ilk olcum gelsin
+}
+
+static void drawThermal() {
+  if (!oledOk) return;
+  bool blink = (millis() / 400) & 1;
+  oled.clearDisplay();
+  oled.setTextColor(SSD1306_WHITE);
+  oled.setTextSize(2);
+  oled.setCursor(10, 0);  oled.print("TERMAL");
+  oled.setCursor(10, 17); oled.print("KORUMA");
+  oled.setTextSize(1);
+  oled.setCursor(0, 36);
+  if (thermalReason == 2) oled.print("Sensor okunamadi!");
+  else oled.printf("Cip: %.1f C (>%.0f)", (float)dieTemp, T_TRIP);
+  oled.setCursor(0, 46); oled.print("WiFi algilama kapali");
+  oled.setCursor(0, 56);
+  if (coolSinceMs) oled.printf("Soguyor... %lus", (unsigned long)((millis() - coolSinceMs) / 1000));
+  else oled.printf("Devam: <%.0f C, 30 sn", T_RESUME);
+  oled.invertDisplay(blink);
+  oled.display();
+}
+
 // ---------------- Uygulamaya raporlama (USB seri, satır başına JSON) ----------------
 static void sendHello() {
-  Serial.println("{\"type\":\"hello\",\"dev\":\"WifiRadar\",\"fw\":\"1.2\",\"chip\":\"esp32s3\"}");
+  Serial.println("{\"type\":\"hello\",\"dev\":\"WifiRadar\",\"fw\":\"1.3\",\"chip\":\"esp32s3\"}");
 }
 
 static void jsonEsc(const char* in, char* out, size_t n) {
@@ -439,16 +587,19 @@ static void jsonEsc(const char* in, char* out, size_t n) {
 
 static float distNorm();
 static void sendState() {
-  const char* ph = scanning ? "scan" : phase == SELECT ? "select" : phase == BASELINE ? "baseline" : "run";
+  const char* ph = thermalTrip ? "thermal" : scanning ? "scan" : phase == SELECT ? "select" : phase == BASELINE ? "baseline" : "run";
   float cal = phase == RUN ? 1.0f : (float)((phase == SELECT ? phaseCnt : N_SELECT + phaseCnt)) / (N_SELECT + N_BASE);
   float thr = phase == RUN ? threshold : 0, ratio = phase == RUN ? mvNow / threshold : 0;
   uint32_t now = millis();
   bool obj = lastObjectMs && now - lastObjectMs < 1500;
   char ss[70]; jsonEsc(targetSsid, ss, sizeof(ss));
   Serial.printf("{\"type\":\"state\",\"phase\":\"%s\",\"cal\":%.3f,\"pps\":%lu,\"mv\":%.4e,\"thr\":%.4e,\"ratio\":%.3f,"
-                "\"human\":%d,\"periodic\":%d,\"obj\":%d,\"dist\":%.3f,\"ssid\":\"%s\",\"ch\":%d,\"rssi\":%d,\"up\":%lu}\n",
+                "\"human\":%d,\"periodic\":%d,\"obj\":%d,\"dist\":%.3f,\"ssid\":\"%s\",\"ch\":%d,\"rssi\":%d,\"up\":%lu,"
+                "\"temp\":%.1f,\"thermal\":%d,\"treason\":%d,\"tcool\":%lu}\n",
                 ph, cal, (unsigned long)ppsShown, mvNow, thr, ratio, humanPresent, periodic, obj,
-                humanPresent ? distNorm() : -1.0f, ss, targetCh, (int)targetRssi, (unsigned long)(now / 1000));
+                humanPresent ? distNorm() : -1.0f, ss, targetCh, (int)targetRssi, (unsigned long)(now / 1000),
+                isnan(dieTemp) ? -1.0f : (float)dieTemp, thermalTrip ? 1 : 0, (int)thermalReason,
+                coolSinceMs ? (unsigned long)((now - coolSinceMs) / 1000) : 0UL);
 }
 
 static void handleCommands() {
@@ -458,7 +609,9 @@ static void handleCommands() {
     if (c == '\n' || c == '\r') {
       line[len] = 0;
       if (!strcmp(line, "hello")) sendHello();
+      else if (!strcmp(line, "ttest")) simHotUntil = millis() + 20000;
       else if (!strcmp(line, "recal")) { resetCalib(); memset(echo, 0, sizeof(echo)); }
+      else if (!strcmp(line, "rescan") && thermalTrip) { /* termal korumada yeniden tarama yok */ }
       else if (!strcmp(line, "rescan")) { msg("Kaynak ag", "yeniden seciliyor"); delay(300); ESP.restart(); }
       len = 0;
     } else if (len < 31) line[len++] = c;
@@ -475,26 +628,59 @@ void setup() {
     oledOk = false;
   }
   csiQ = xQueueCreate(128, sizeof(CsiPkt));
+  thermalInit();                          // WiFi'den ONCE: sicaksa radyo hic acilmaz
+  sendHello();
+  while (thermalTrip) { drawThermal(); sendState(); delay(100); }
   WiFi.mode(WIFI_STA);
+  radioOn = true;
   WiFi.setSleep(false);
   WiFi.disconnect();
   msg("WiFi yayini araniyor", "(baglanmadan)");
-  sendHello();
-  while (!pickTarget()) { msg("Yakinda WiFi yok", "5 sn sonra tekrar"); delay(5000); }
+  for (;;) {
+    while (thermalTrip) { drawThermal(); sendState(); delay(100); }
+    if (!radioOn) { esp_wifi_start(); radioOn = true; }
+    if (pickTarget()) break;
+    msg("Yakinda WiFi yok", "5 sn sonra tekrar");
+    for (int i = 0; i < 50 && !thermalTrip; i++) delay(100);
+  }
   scanning = false;
   sendHello();
   msg("Kaynak:", targetSsid);
   delay(800);
-  startCsi();
-  startSensingRadio();
-  esp_wifi_set_max_tx_power(TX_POWER_QDBM);
+  xSemaphoreTake(radioMtx, portMAX_DELAY);
+  if (!thermalTrip) {
+    startCsi();
+    startSensingRadio();
+    esp_wifi_set_max_tx_power(TX_POWER_QDBM);
+  } else {
+    // tam bu sirada isindiysa: CSI ayarini yap ama radyoyu kapali birak
+    startCsi(); startSensingRadio(); radioStopLocked();
+  }
+  sensingReady = true;
+  xSemaphoreGive(radioMtx);
   resetCalib();
 }
 
 void loop() {
+  static bool wdtAdded = false;
+  if (!wdtAdded) { esp_task_wdt_add(NULL); wdtAdded = true; }
+  esp_task_wdt_reset();
+
+  if (pendingThermalEv) {
+    uint8_t e = pendingThermalEv; pendingThermalEv = 0;
+    if (e == 1) Serial.printf("{\"type\":\"event\",\"ev\":\"thermal_shutdown\",\"temp\":%.1f,\"reason\":%d}\n", (float)dieTemp, (int)thermalReason);
+    else Serial.printf("{\"type\":\"event\",\"ev\":\"thermal_resume\",\"temp\":%.1f}\n", (float)dieTemp);
+  }
+  if (needRecal) { needRecal = false; resetCalib(); memset(echo, 0, sizeof(echo)); }
+
   CsiPkt p;
-  while (xQueueReceive(csiQ, &p, 0) == pdTRUE) processPacket(p);
-  updateClassifier();
+  if (thermalTrip) {
+    while (xQueueReceive(csiQ, &p, 0) == pdTRUE) {}
+    humanPresent = false; lastHumanMs = 0;
+  } else {
+    while (xQueueReceive(csiQ, &p, 0) == pdTRUE) processPacket(p);
+    updateClassifier();
+  }
   handleCommands();
   static uint32_t lastState = 0;
   if (millis() - lastState >= 100) { lastState = millis(); sendState(); }
@@ -520,7 +706,8 @@ void loop() {
   static uint32_t lastDraw = 0;
   if (now - lastDraw >= 100) {   // OLED 10 kare/sn
     lastDraw = now;
-    if (phase == RUN) drawRadar(); else drawCalib();
+    if (thermalTrip) drawThermal();
+    else { if (oledOk) oled.invertDisplay(false); if (phase == RUN) drawRadar(); else drawCalib(); }
   }
   delay(5);   // bosta islemciyi uyut; CSI kuyrugu bu sure icin fazlasiyla buyuk
 }

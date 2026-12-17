@@ -169,6 +169,7 @@
       }
       this.dispDist += (this.targetDist - this.dispDist) * (1 - Math.exp(-dt / 250));
       if (!stale) this.cal = clamp(Number(st.cal) || 0, 0, 1);
+      this.thermal = !stale && (st.phase === 'thermal' || st.thermal === 1);
 
       // Sweep: 1 revolution per SWEEP_MS, starts at top, runs clockwise.
       var frac = (now % SWEEP_MS) / SWEEP_MS;
@@ -305,7 +306,7 @@
       ctx.textBaseline = 'middle';
       var py = c + S * 0.16;
       if (calibrating) {
-        var label = 'Kalibrasyon %' + Math.round(this.cal * 100);
+        var label = this.thermal ? 'Termal koruma · algılama kapalı' : 'Kalibrasyon %' + Math.round(this.cal * 100);
         var tw = ctx.measureText(label).width;
         ctx.fillStyle = 'rgba(21,24,29,0.88)';
         roundRect(ctx, c - tw / 2 - 8, py - fpx * 0.75, tw + 16, fpx * 1.5, fpx * 0.4);

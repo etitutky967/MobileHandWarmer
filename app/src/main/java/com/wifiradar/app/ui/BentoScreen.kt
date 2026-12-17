@@ -1,6 +1,10 @@
 package com.wifiradar.app.ui
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -80,6 +84,7 @@ fun BentoScreen(
     onRecal: () -> Unit,
     onDemoChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    onTtest: () -> Unit = {},
 ) {
     val connected = status is ConnStatus.Connected
     var showRescanDialog by remember { mutableStateOf(false) }
@@ -106,6 +111,10 @@ fun BentoScreen(
         ) {
             item(span = fullSpan) {
                 Header(status = status, demo = demo)
+            }
+
+            if (state.thermal) {
+                item(span = fullSpan) { ThermalBanner(state) }
             }
 
             // Radar
@@ -279,7 +288,7 @@ fun BentoScreen(
 
             // Cihaz
             item(span = halfSpan) {
-                Tile(Modifier.fillMaxWidth().height(220.dp)) {
+                Tile(Modifier.fillMaxWidth().height(270.dp)) {
                     TileLabel("Cihaz")
                     Spacer(Modifier.height(10.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -298,7 +307,8 @@ fun BentoScreen(
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Çalışma süresi " + formatUptime(state.up),
+                        text = "Çalışma süresi " + formatUptime(state.up) +
+                            (if (state.temp > 0f) " · Çip %.1f °C".format(state.temp) else ""),
                         color = WrColors.TextSecondary,
                         style = TextStyle(fontSize = 13.sp, fontFeatureSettings = "tnum"),
                     )
@@ -319,6 +329,10 @@ fun BentoScreen(
                         ) {
                             Text("Kaynağı değiştir")
                         }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(onClick = onTtest, enabled = connected && !demo) {
+                        Text("Termal testi")
                     }
                     Spacer(Modifier.height(8.dp))
                     Row(
@@ -577,6 +591,7 @@ private fun phaseText(phase: String): String = when (phase) {
     "select" -> "Kaynak seçiliyor"
     "baseline" -> "Taban çizgisi"
     "run" -> "Hazır"
+    "thermal" -> "Termal koruma"
     else -> phase
 }
 
@@ -585,6 +600,8 @@ private fun eventLabel(ev: String): String = when (ev) {
     "human_out" -> "İnsan çıktı"
     "calibrated" -> "Kalibrasyon bitti"
     "object" -> "Nesne filtrelendi"
+    "thermal_shutdown" -> "Termal koruma: algılama kapatıldı"
+    "thermal_resume" -> "Soğudu: algılama devam ediyor"
     else -> ev
 }
 
@@ -593,6 +610,8 @@ private fun eventColor(ev: String): Color = when (ev) {
     "human_out" -> WrColors.TextSecondary
     "calibrated" -> WrColors.Info
     "object" -> WrColors.Warn
+    "thermal_shutdown" -> WrColors.Danger
+    "thermal_resume" -> WrColors.Info
     else -> WrColors.TextSecondary
 }
 
@@ -613,4 +632,34 @@ private fun formatUptime(sec: Int): String {
     val m = (sec % 3600) / 60
     val s = sec % 60
     return String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
+}
+
+
+@Composable
+private fun ThermalBanner(state: RadarState) {
+    val tr = rememberInfiniteTransition(label = "thermal")
+    val a by tr.animateFloat(
+        initialValue = 1f, targetValue = 0.35f,
+        animationSpec = infiniteRepeatable(tween(500), RepeatMode.Reverse), label = "blink",
+    )
+    val detail = (if (state.treason == 2) "Sıcaklık sensörü okunamadı (güvenli mod). "
+        else "Çip %.1f °C. ".format(state.temp)) +
+        "WiFi algılama kapatıldı. " +
+        (if (state.tcool > 0) "Soğuyor: ${state.tcool}/30 sn." else "65 °C altına inip 30 sn kalınca devam edecek.")
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(24.dp))
+            .background(Color(0xFF3A0D0D))
+            .border(1.dp, WrColors.Danger.copy(alpha = a), RoundedCornerShape(24.dp))
+            .padding(18.dp),
+    ) {
+        Text(
+            "TERMAL KORUMA",
+            color = WrColors.Danger.copy(alpha = a),
+            style = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.Bold),
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(detail, color = Color(0xFFFFD6D6), style = TextStyle(fontSize = 14.sp))
+    }
 }

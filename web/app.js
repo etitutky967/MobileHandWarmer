@@ -27,13 +27,16 @@
     scan: 'WiFi kaynağı aranıyor',
     select: 'Kaynak seçiliyor',
     baseline: 'Temel ölçüm alınıyor',
-    run: 'Hazır'
+    run: 'Hazır',
+    thermal: 'Termal koruma — soğuyor'
   };
 
   var EVENT_LABEL = {
     human_in: ['İnsan girdi', 'ev-in'],
     human_out: ['İnsan çıktı', 'ev-out'],
     calibrated: ['Kalibrasyon bitti', 'ev-cal'],
+    thermal_shutdown: ['Termal koruma: algılama kapatıldı', 'ev-out'],
+    thermal_resume: ['Soğudu: algılama devam ediyor', 'ev-cal'],
     object: ['Nesne filtrelendi', 'ev-obj']
   };
 
@@ -296,6 +299,7 @@
     renderAll();
     radar.update(s);
     oled.update(s);
+    renderThermal(s);
   });
 
   link.on('status', function (st) {
@@ -339,6 +343,24 @@
     if (!conn.connected) return;
     if (!window.confirm('Kaynak değiştirilsin mi? Cihaz yeniden başlayacak.')) return;
     link.send('rescan');
+  });
+
+  function renderThermal(s) {
+    var t = Number(s.temp);
+    var ct = $('chipTemp');
+    if (t > 0) { ct.textContent = t.toFixed(1) + ' °C'; ct.className = 'num' + (t >= 80 ? ' vhot' : t >= 70 ? ' hot' : ''); }
+    var on = s.thermal === 1 || s.phase === 'thermal';
+    $('thermal').hidden = !on;
+    if (on) {
+      $('thermalText').textContent = (s.treason === 2 ? 'Sıcaklık sensörü okunamadı (güvenli mod). ' : 'Çip ' + (t > 0 ? t.toFixed(1) : '?') + ' °C. ')
+        + 'WiFi algılama kapatıldı. ' + (s.tcool ? 'Soğuyor: ' + s.tcool + '/30 sn (65 °C altı).' : '65 °C altına inip 30 sn kalınca devam edecek.');
+    }
+  }
+
+  $('btnTtest').addEventListener('click', function () {
+    if (!conn.connected) { showLog('Termal testi için ESP bağlı olmalı.'); return; }
+    link.send('ttest');
+    showLog('Termal testi: 20 sn sahte yüksek sıcaklık gönderildi. Koruma devreye girip sonra kendiliğinden çıkmalı (~1 dk).');
   });
 
   $('btnDemo').addEventListener('click', function () {

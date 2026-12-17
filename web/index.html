@@ -26,6 +26,11 @@
 
   <div class="banner" id="banner" hidden>Bu pencere USB'ye doğrudan erişemiyor. Bilgisayarda <b>WifiRadar-Ac.bat</b> ile aç (her tarayıcıda çalışır); telefonda WifiRadar uygulamasını kullan.</div>
 
+  <div class="thermal" id="thermal" hidden>
+    <strong>TERMAL KORUMA</strong>
+    <span id="thermalText">WiFi algılama kapatıldı, kart soğuyor.</span>
+  </div>
+
   <main class="grid">
 
     <!-- 1. Radar: 2x2 -->
@@ -107,12 +112,13 @@
         <span class="tag tag-demo" id="demoTag" hidden>DEMO</span>
       </div>
       <div class="devline"><span class="dot" id="devDot"></span><span id="devText">Bağlantı yok</span></div>
-      <p class="sub">Çalışma süresi <span class="num" id="uptime">—</span></p>
+      <p class="sub">Çalışma süresi <span class="num" id="uptime">—</span> · Çip <span class="num" id="chipTemp">—</span></p>
       <p class="log" id="logLine"></p>
       <div class="btns">
         <button class="btn btn-primary" id="btnConnect">Bağlan</button>
         <button class="btn" id="btnRescan" disabled>Kaynağı değiştir</button>
         <button class="btn" id="btnDemo" aria-pressed="false">Demo</button>
+        <button class="btn" id="btnTtest">Termal testi</button>
       </div>
     </section>
 

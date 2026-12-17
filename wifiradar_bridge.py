@@ -212,7 +212,7 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         cmd = self.rfile.read(n).decode("utf-8", "replace").strip()
         ok = False
-        if cmd in ("hello", "recal", "rescan"):
+        if cmd in ("hello", "recal", "rescan", "ttest"):
             with ser_lock:
                 if ser:
                     try:

@@ -29,6 +29,17 @@ class OledMirror {
     g.fillStyle = '#000'; g.fillRect(0, 0, 128, 64);
     g.fillStyle = '#d6f0ff'; g.font = '8px monospace'; g.textBaseline = 'alphabetic';
     if (!s || Date.now() - this.at > 2000) { this.text('USB baglantisi yok', 4, 28); return; }
+    if (s.phase === 'thermal' || s.thermal === 1) {
+      const blink = (Date.now() / 400 | 0) & 1;
+      g.fillStyle = blink ? '#d6f0ff' : '#000'; g.fillRect(0, 0, 128, 64);
+      g.fillStyle = blink ? '#000' : '#d6f0ff';
+      g.font = 'bold 15px monospace'; g.fillText('TERMAL', 10, 14); g.fillText('KORUMA', 10, 31);
+      g.font = '8px monospace';
+      this.text(s.treason === 2 ? 'Sensor okunamadi!' : 'Cip: ' + (+s.temp).toFixed(1) + ' C (>80)', 0, 36);
+      this.text('WiFi algilama kapali', 0, 46);
+      this.text(s.tcool ? 'Soguyor... ' + s.tcool + 's' : 'Devam: <65 C, 30 sn', 0, 56);
+      return;
+    }
     if (s.phase === 'scan') { this.text('WiFi yayini araniyor', 0, 20); this.text('(baglanmadan)', 0, 32); return; }
     if (s.phase !== 'run') {
       this.text('KALIBRASYON', 0, 0); this.text('Hareket etme ya da', 0, 14); this.text('odadan cik...', 0, 24);

@@ -305,7 +305,11 @@ class UsbLink(context: Context) {
         ssid = o.optString("ssid", ""),
         ch = o.optInt("ch", 0),
         rssi = o.optInt("rssi", 0),
-        up = o.optInt("up", 0)
+        up = o.optInt("up", 0),
+        temp = o.optDouble("temp", -1.0).toFloat(),
+        thermal = o.optInt("thermal", 0) != 0 || o.optString("phase") == "thermal",
+        treason = o.optInt("treason", 0),
+        tcool = o.optInt("tcool", 0)
     )
 
     private fun onState(s: RadarState) {

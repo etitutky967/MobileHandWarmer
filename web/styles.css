@@ -435,3 +435,8 @@ body {
 
 .oled-frame{background:#05070a;border:1px solid #232830;border-radius:14px;padding:14px;display:flex;justify-content:center}
 #oled{width:100%;max-width:512px;aspect-ratio:2/1;image-rendering:pixelated;image-rendering:crisp-edges;background:#000;border-radius:4px;box-shadow:0 0 24px rgba(90,200,250,.12)}
+
+.thermal{margin:0 auto 12px;max-width:1240px;padding:16px 20px;border-radius:24px;background:#3a0d0d;border:1px solid #FF5C5C;color:#ffd6d6;display:flex;gap:14px;align-items:center;flex-wrap:wrap;animation:tblink 1s steps(2,start) infinite}
+.thermal strong{color:#FF5C5C;font-size:20px;letter-spacing:.04em}
+@keyframes tblink{50%{background:#15181D;border-color:#7a2a2a}}
+.hot{color:#FFB547}.vhot{color:#FF5C5C}

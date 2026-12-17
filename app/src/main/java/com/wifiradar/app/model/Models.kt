@@ -14,7 +14,11 @@ data class RadarState(
     val ssid: String = "",
     val ch: Int = 0,
     val rssi: Int = 0,
-    val up: Int = 0
+    val up: Int = 0,
+    val temp: Float = -1f,
+    val thermal: Boolean = false,
+    val treason: Int = 0,
+    val tcool: Int = 0
 )
 
 sealed interface ConnStatus {
