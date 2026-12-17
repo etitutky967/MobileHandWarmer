@@ -151,10 +151,14 @@ def serial_worker():
         buf = b""
         try:
             s.write(b"hello\n")
+            last_rx = time.time()
             while True:
                 chunk = s.read(512)
                 if not chunk:
+                    # Not: portu kapatip acmak ESP32-S3'u (USB-Serial/JTAG) resetler, bu yuzden
+                    # sessizlikte port YENIDEN ACILMAZ; sadece port gercekten kaybolursa kapanir.
                     continue
+                last_rx = time.time()
                 buf += chunk
                 while b"\n" in buf:
                     line, buf = buf.split(b"\n", 1)

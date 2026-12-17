@@ -54,6 +54,8 @@
 #define CPU_MHZ 160           // 240 -> 160 MHz, hesap yuku icin yeterli
 
 // ---- Termal koruma (cip ici sicaklik sensoru, die sicakligi) ----
+#define LOW_PPS   15          // bunun altindaki paket/sn "az" sayilir
+#define LOW_PPS_SEC 5         // az paket bu kadar saniye surerse -> OLMADI + animasyon modu
 #define T_WARN    70.0f       // uyari (OLED'de SICAK)
 #define T_TRIP    80.0f       // WiFi algilamayi kapat
 #define T_STAGE2  88.0f       // kademe 2: USB seri de kesilir, CPU 80 MHz, sadece OLED
@@ -859,7 +861,7 @@ static void drawThermal() {
 
 // ---------------- Uygulamaya raporlama (USB seri, satır başına JSON) ----------------
 static void sendHello() {
-  Serial.println("{\"type\":\"hello\",\"dev\":\"WifiRadar\",\"fw\":\"2.0\",\"chip\":\"esp32s3\"}");
+  Serial.println("{\"type\":\"hello\",\"dev\":\"WifiRadar\",\"fw\":\"2.1\",\"chip\":\"esp32s3\"}");
 }
 
 static void jsonEsc(const char* in, char* out, size_t n) {
@@ -916,8 +918,8 @@ static void enterIdle(bool noPackets) {
       oled.clearDisplay(); oled.setTextColor(SSD1306_WHITE);
       oled.setTextSize(2); oled.setCursor(22, 8); oled.print("OLMADI");
       oled.setTextSize(1);
-      oled.setCursor(0, 34); oled.print("30 sn hic paket yok");
-      oled.setCursor(0, 46); oled.print("Kaynak CSI vermiyor");
+      oled.setCursor(0, 34); oled.printf("Az paket: %lu/sn", (unsigned long)ppsShown);
+      oled.setCursor(0, 46); oled.printf("(%d sn boyunca <%d)", LOW_PPS_SEC, LOW_PPS);
       oled.setCursor(0, 56); oled.print("Yeniden: RST tusu");
       oled.display();
     }
@@ -1042,11 +1044,15 @@ void loop() {
   uint32_t now = millis();
   if (now - lastPps >= 1000) {
     ppsShown = pktCount - lastCnt; lastCnt = pktCount; lastPps = now;
-    // 30 sn boyunca hic paket yoksa: "olmadi" de, animasyon moduna gec
-    static uint8_t zeroSec = 0;
-    if (!idleMode && !thermalTrip && sensingReady && radioOn && ppsShown == 0) { if (zeroSec < 255) zeroSec++; }
-    else zeroSec = 0;
-    if (zeroSec >= 30) { zeroSec = 0; enterIdle(true); }
+    // LOW_PPS_SEC sn boyunca paket az (< LOW_PPS/sn) ise: "olmadi" de, animasyon moduna gec
+    static uint8_t lowSec = 0;
+    static bool firstSec = true;               // radyo acildiktan sonraki ilk (yarim) saniyeyi sayma
+    if (!idleMode && !thermalTrip && sensingReady && radioOn) {
+      if (firstSec) firstSec = false;
+      else if (ppsShown < LOW_PPS) { if (lowSec < 255) lowSec++; }
+      else lowSec = 0;
+    } else { lowSec = 0; firstSec = true; }
+    if (lowSec >= LOW_PPS_SEC) { lowSec = 0; enterIdle(true); }
     // Uyarlamali verici gucu: paket azsa (modem uzak) artir, boldaysa azalt (daha az isi)
     static uint8_t txTick = 0;
     if (++txTick >= 3) {
