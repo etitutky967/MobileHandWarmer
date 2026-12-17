@@ -322,6 +322,7 @@
   });
 
   link.on('hello', function (h) {
+    oled.splash();
     if (h && h.fw) showLog('Cihaz hazır · fw ' + h.fw);
   });
 

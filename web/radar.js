@@ -10,7 +10,7 @@
 
   var TWO_PI = Math.PI * 2;
   var HALF_PI = Math.PI / 2;
-  var SWEEP_MS = 3000;          // one revolution
+  var SWEEP_MS = 400;           // one revolution (2.5 rev/s, matches the fast OLED sweep)
   var BINS = 120;               // echo angle bins (3 degrees each)
   var BIN_STEP = TWO_PI / BINS;
   var ECHO_MS = 3000;           // echo fade time
@@ -185,6 +185,7 @@
       if (echo) {
         for (var m = from; m <= to; m++) {
           var bi = ((m % BINS) + BINS) % BINS;
+          if (Math.min(bi, BINS - bi) > 5) continue;   // only around the fixed marker (top)
           this.binTime[bi] = now;
           this.binDist[bi] = this.dispDist;
         }
@@ -267,11 +268,11 @@
         ctx.globalAlpha = 1;
       }
 
-      // Person glyph where the sweep crosses the echo ring.
-      if (echo) {
+      // Person marker: fixed bearing (a single receiver cannot measure direction), blinking.
+      if (echo && ((now / 250) | 0) % 2 === 0) {
         var gr = (0.15 + 0.8 * this.dispDist) * R;
-        var gx = c + gr * Math.cos(phi);
-        var gy = c + gr * Math.sin(phi);
+        var gx = c;
+        var gy = c - gr;
         ctx.strokeStyle = LIME;
         ctx.fillStyle = LIME;
         ctx.lineWidth = 1.6 * u;

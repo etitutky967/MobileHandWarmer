@@ -1225,7 +1225,7 @@ class WifiRadarLink {
 
   var TWO_PI = Math.PI * 2;
   var HALF_PI = Math.PI / 2;
-  var SWEEP_MS = 3000;          // one revolution
+  var SWEEP_MS = 400;           // one revolution (2.5 rev/s, matches the fast OLED sweep)
   var BINS = 120;               // echo angle bins (3 degrees each)
   var BIN_STEP = TWO_PI / BINS;
   var ECHO_MS = 3000;           // echo fade time
@@ -1400,6 +1400,7 @@ class WifiRadarLink {
       if (echo) {
         for (var m = from; m <= to; m++) {
           var bi = ((m % BINS) + BINS) % BINS;
+          if (Math.min(bi, BINS - bi) > 5) continue;   // only around the fixed marker (top)
           this.binTime[bi] = now;
           this.binDist[bi] = this.dispDist;
         }
@@ -1482,11 +1483,11 @@ class WifiRadarLink {
         ctx.globalAlpha = 1;
       }
 
-      // Person glyph where the sweep crosses the echo ring.
-      if (echo) {
+      // Person marker: fixed bearing (a single receiver cannot measure direction), blinking.
+      if (echo && ((now / 250) | 0) % 2 === 0) {
         var gr = (0.15 + 0.8 * this.dispDist) * R;
-        var gx = c + gr * Math.cos(phi);
-        var gy = c + gr * Math.sin(phi);
+        var gx = c;
+        var gy = c - gr;
         ctx.strokeStyle = LIME;
         ctx.fillStyle = LIME;
         ctx.lineWidth = 1.6 * u;
@@ -1554,7 +1555,7 @@ class OledMirror {
     this.s = null; this.at = 0;
     this.BINS = 60; this.echo = new Uint8Array(60); this.echoR = new Uint8Array(60);
     this.sweep = 0; this.dir = 1;
-    setInterval(() => this.frame(), 50);          // same 20 fps as firmware
+    setInterval(() => this.frame(), 33);          // 30 fps like the firmware radar
   }
   update(s) { this.s = s; this.at = Date.now(); }
   px(x, y) { this.g.fillRect(x | 0, y | 0, 1, 1); }
@@ -1566,6 +1567,31 @@ class OledMirror {
   }
   binXY(b, r) { const a = Math.PI - (b + 0.5) * Math.PI / this.BINS;
     return [64 + Math.round(Math.cos(a) * r), 63 - Math.round(Math.sin(a) * r)]; }
+  circle(cx, cy, r) {
+    let x = r, y = 0, e = 1 - r;
+    while (x >= y) {
+      for (const [a, b] of [[x, y], [y, x], [-y, x], [-x, y], [-x, -y], [-y, -x], [y, -x], [x, -y]]) this.px(cx + a, cy + b);
+      y++; if (e < 0) e += 2 * y + 1; else { x--; e += 2 * (y - x) + 1; }
+    }
+  }
+  splash() { this.splashAt = Date.now(); }
+  drawSplash(t) {
+    const g = this.g, l1 = 'Diving into', l2 = 'FF YAMS';
+    g.font = '8px monospace';
+    const n1 = Math.min(l1.length, t / 45 | 0);
+    this.text(l1.slice(0, n1) + (n1 < l1.length && ((t / 120 | 0) & 1) ? '_' : ''), (128 - l1.length * 6) / 2, 2);
+    if (t > 450) { g.font = 'bold 16px monospace'; g.fillText(l2, (128 - 7 * 10) / 2, 14 - Math.max(0, (700 - t) / 40 | 0) + 14); g.font = '8px monospace'; }
+    const ts = t * 0.006; let prev = 0;
+    for (let x = 0; x < 128; x++) {
+      const y = 44 + Math.round(2.5 * Math.sin(x * 0.12 + ts) + 1.2 * Math.sin(x * 0.31 - ts * 1.7));
+      if (x) this.line(x - 1, prev, x, y); prev = y;
+      if (((x + (t / 60 | 0)) % 6) === 0) this.px(x, y + 6 + (x % 3));
+    }
+    for (let i = 0; i < 7; i++) {
+      const cyc = ((t * (0.5 + (i % 3) * 0.25) * 0.1 + i * 9) % 22);
+      this.circle(6 + ((i * 37) % 116) + Math.round(2 * Math.sin(i * 1.3 + t * 0.008)), 63 - cyc, i % 3 === 0 ? 2 : 1);
+    }
+  }
   person(x, y) {
     this.g.fillRect(x - 1, y - 5, 3, 3);
     this.line(x, y - 2, x, y + 1); this.line(x, y - 1, x - 2, y + 1); this.line(x, y - 1, x + 2, y + 1);
@@ -1575,6 +1601,7 @@ class OledMirror {
     const g = this.g, s = this.s;
     g.fillStyle = '#000'; g.fillRect(0, 0, 128, 64);
     g.fillStyle = '#d6f0ff'; g.font = '8px monospace'; g.textBaseline = 'alphabetic';
+    if (this.splashAt && Date.now() - this.splashAt < 2600) { this.drawSplash(Date.now() - this.splashAt); return; }
     if (!s || Date.now() - this.at > 2000) { this.text('USB baglantisi yok', 4, 28); return; }
     if (s.phase === 'thermal' || s.thermal === 1) {
       const blink = (Date.now() / 400 | 0) & 1;
@@ -1606,18 +1633,37 @@ class OledMirror {
         this.px(64 + Math.round(Math.cos(a) * rr), 63 - Math.round(Math.sin(a) * rr)); }
     }
     g.fillRect(12, 63, 105, 1); g.fillRect(62, 61, 5, 3); g.fillRect(63, 60, 3, 1);
+    // same as firmware: time-based triangle sweep, 3 one-way passes per second
+    const now = Date.now();
+    const ph = (now * 0.001 * 3) % 2, u = ph < 1 ? ph : 2 - ph, dir = ph < 1 ? 1 : -1;
+    this.sweep = Math.round(u * (this.BINS - 1));
     const [sx, sy] = this.binXY(this.sweep, 52); this.line(64, 63, sx, sy);
-    const R = 52 * (s.dist >= 0 ? s.dist : 0.5);
-    if (s.human) { this.echo[this.sweep] = 255; this.echoR[this.sweep] = Math.round(R); }
+    for (let k = 1; k <= 2; k++) {
+      const tb = this.sweep - dir * k * 3; if (tb < 0 || tb >= this.BINS) continue;
+      const [tx, ty] = this.binXY(tb, 52);
+      for (let i = 0; i <= 8; i++) if (!((i + k) & 1)) this.px(64 + (tx - 64) * i / 8, 63 + (ty - 63) * i / 8);
+    }
+    const MARK = this.BINS / 2, mr = Math.round(52 * (s.dist >= 0 ? s.dist : 0.5));
+    if (s.human) {
+      const side = this.sweep < MARK ? -1 : 1;
+      if (this.lastSide && side !== this.lastSide) this.pingAt = now;
+      this.lastSide = side;
+      if (Math.abs(this.sweep - MARK) <= 4)
+        for (let b = Math.max(0, this.sweep - 1); b <= Math.min(this.BINS - 1, this.sweep + 1); b++) { this.echo[b] = 255; this.echoR[b] = mr; }
+    } else this.lastSide = 0;
     for (let b = 0; b < this.BINS; b++) {
       if (!this.echo[b]) continue;
       const [x, y] = this.binXY(b, this.echoR[b]);
-      if (this.echo[b] > 170) g.fillRect(x - 1, y - 1, 3, 3);
-      else if (this.echo[b] > 60 || (b & 1)) this.px(x, y);
-      this.echo[b] = this.echo[b] > 5 ? this.echo[b] - 5 : 0;
+      if (this.echo[b] > 150) g.fillRect(x - 1, y - 1, 3, 3);
+      else if (this.echo[b] > 50 || (b & 1)) this.px(x, y);
+      this.echo[b] = this.echo[b] > 8 ? this.echo[b] - 8 : 0;
     }
-    if (s.human) { const [px, py] = this.binXY(this.sweep, R); this.person(px, py); }
-    this.sweep += this.dir; if (this.sweep >= this.BINS - 1 || this.sweep <= 0) this.dir = -this.dir;
+    if (s.human) {
+      const [px, py] = this.binXY(MARK, mr);
+      if ((now / 250 | 0) & 1) this.person(px, py); else this.circle(px, py, 3);
+      const dt = now - (this.pingAt || 0);
+      if (this.pingAt && dt < 350) this.circle(px, py, 3 + (dt / 40 | 0));
+    }
   }
 }
 
@@ -1947,6 +1993,7 @@ class OledMirror {
   });
 
   link.on('hello', function (h) {
+    oled.splash();
     if (h && h.fw) showLog('Cihaz hazır · fw ' + h.fw);
   });
 

@@ -323,14 +323,19 @@ static void drawCalib() {
   oled.display();
 }
 
+#define SWEEPS_PER_SEC 3.0f   // tek yon tarama/sn (sag->sol ya da sol->sag)
+#define MARK_BIN (BINS / 2)    // insan isareti: "ileri" yon (tek alici yon olcemez)
+static uint32_t pingAt = 0;
+static int lastSweepSide = 0;
+
 static void drawRadar() {
   oled.clearDisplay();
   oled.setTextSize(1); oled.setTextColor(SSD1306_WHITE);
+  uint32_t now = millis();
 
   // Üst satır
   oled.setCursor(0, 0);
   oled.print(humanPresent ? "INSAN: VAR" : "INSAN: YOK");
-  uint32_t now = millis();
   oled.setCursor(80, 0);
   if (!isnan(dieTemp) && dieTemp >= T_WARN) oled.printf("SICAK%2.0f", (float)dieTemp);
   else if (lastObjectMs && now - lastObjectMs < 1500) oled.print("NESNE x");
@@ -347,33 +352,102 @@ static void drawRadar() {
   oled.drawFastHLine(CX - R, CY, 2 * R + 1, SSD1306_WHITE);
   oled.fillCircle(CX, CY, 2, SSD1306_WHITE);
 
-  // Tarama çizgisi
+  // Tarama: zamana bagli ucgen dalga -> kare hizindan bagimsiz, saniyede SWEEPS_PER_SEC gecis
+  float ph = fmodf(now * 0.001f * SWEEPS_PER_SEC, 2.0f);
+  float u = ph < 1.0f ? ph : 2.0f - ph;            // 0..1..0
+  sweep = (int)lroundf(u * (BINS - 1));
   int sx, sy; binXY(sweep, R, sx, sy);
   oled.drawLine(CX, CY, sx, sy, SSD1306_WHITE);
-
-  // Yeni yankı: tarama ışını insanı mesafe halkasında "boyar"
-  if (humanPresent) {
-    echo[sweep] = 255;
-    echoR[sweep] = (uint8_t)(distNorm() * R);
+  // kuyruk: tarama yonunun gerisinde iki soluk cizgi
+  int dir = ph < 1.0f ? 1 : -1;
+  for (int k = 1; k <= 2; k++) {
+    int tb = sweep - dir * k * 3;
+    if (tb < 0 || tb >= BINS) continue;
+    int tx, ty; binXY(tb, R, tx, ty);
+    for (int i = 0; i <= 8; i++) {                 // noktali kuyruk
+      if ((i + k) & 1) continue;
+      oled.drawPixel(CX + (tx - CX) * i / 8, CY + (ty - CY) * i / 8, SSD1306_WHITE);
+    }
   }
-  // Yankıları çiz ve söndür
+
+  // Insan isareti: sabit yerde, mesafe halkasinda. Tarama uzerinden gecince ping + iz.
+  int mr = (int)(distNorm() * R);
+  if (humanPresent) {
+    int side = sweep < MARK_BIN ? -1 : 1;
+    if (lastSweepSide && side != lastSweepSide) pingAt = now;   // tarama isaretin ustunden gecti
+    lastSweepSide = side;
+    if (abs(sweep - MARK_BIN) <= 4) {
+      for (int b = max(0, sweep - 1); b <= min(BINS - 1, sweep + 1); b++) { echo[b] = 255; echoR[b] = mr; }
+    }
+  } else {
+    lastSweepSide = 0;
+  }
+  // izleri ciz ve sondur (~1 sn)
   for (int b = 0; b < BINS; b++) {
     if (!echo[b]) continue;
     int x, y; binXY(b, echoR[b], x, y);
-    if (echo[b] > 170) oled.fillCircle(x, y, 1, SSD1306_WHITE);
-    else if (echo[b] > 60 || (b & 1)) oled.drawPixel(x, y, SSD1306_WHITE);
-    echo[b] = echo[b] > 5 ? echo[b] - 5 : 0;
+    if (echo[b] > 150) oled.fillCircle(x, y, 1, SSD1306_WHITE);
+    else if (echo[b] > 50 || (b & 1)) oled.drawPixel(x, y, SSD1306_WHITE);
+    echo[b] = echo[b] > 8 ? echo[b] - 8 : 0;
   }
   if (humanPresent) {
-    int px, py; binXY(sweep, distNorm() * R, px, py);
-    drawPerson(px, py);
+    int px, py; binXY(MARK_BIN, mr, px, py);
+    if ((now / 250) & 1) drawPerson(px, py);       // 2 Hz yanip sonen isaret
+    else oled.drawCircle(px, py, 3, SSD1306_WHITE);
+    uint32_t dt = now - pingAt;
+    if (pingAt && dt < 350) oled.drawCircle(px, py, 3 + dt / 40, SSD1306_WHITE);   // ping halkasi
   }
 
-  // Tarama hareketi (git-gel)
-  sweep += sweepDir;
-  if (sweep >= BINS - 1 || sweep <= 0) sweepDir = -sweepDir;
-
   oled.display();
+}
+
+// ---------------- Acilis animasyonu ----------------
+static void bootSplash() {
+  if (!oledOk) return;
+  const char* l1 = "Diving into";
+  const char* l2 = "FF YAMS";
+  struct Bub { float x, y, v, ph; };
+  Bub bub[7];
+  for (int i = 0; i < 7; i++) bub[i] = { (float)(8 + i * 17), (float)(64 + i * 5), 0.5f + (i % 3) * 0.25f, i * 1.3f };
+  uint32_t t0 = millis();
+  for (;;) {
+    uint32_t t = millis() - t0;
+    if (t > 2600) break;
+    oled.clearDisplay();
+    oled.setTextColor(SSD1306_WHITE);
+    // 1. satir: daktilo efekti
+    int n1 = min((int)strlen(l1), (int)(t / 45));
+    oled.setTextSize(1);
+    int w1 = strlen(l1) * 6;
+    oled.setCursor((128 - w1) / 2, 2);
+    for (int i = 0; i < n1; i++) oled.print(l1[i]);
+    if (n1 < (int)strlen(l1) && ((t / 120) & 1)) oled.print('_');
+    // 2. satir: buyuk yazi, ustten kayarak gelir
+    if (t > 450) {
+      int yy = 14 - max(0, (int)(700 - (int)t) / 40);
+      oled.setTextSize(2);
+      oled.setCursor((128 - 7 * 12) / 2, yy);
+      oled.print(l2);
+    }
+    // alt: dalgali su yuzeyi + baloncuklar
+    float ts = t * 0.006f;
+    int prevY = 0;
+    for (int x = 0; x < 128; x++) {
+      int y = 44 + (int)lroundf(2.5f * sinf(x * 0.12f + ts) + 1.2f * sinf(x * 0.31f - ts * 1.7f));
+      if (x) oled.drawLine(x - 1, prevY, x, y, SSD1306_WHITE);
+      prevY = y;
+      if (((x + (int)(t / 60)) % 6) == 0) oled.drawPixel(x, y + 6 + (x % 3), SSD1306_WHITE);   // su dokusu
+    }
+    for (int i = 0; i < 7; i++) {
+      Bub& b = bub[i];
+      b.y -= b.v * 1.6f;
+      if (b.y < 44) { b.y = 64 + (i * 7) % 10; b.x = 6 + ((i * 37 + t / 13) % 116); }
+      int bx = (int)(b.x + 2.0f * sinf(b.ph + t * 0.008f));
+      oled.drawCircle(bx, (int)b.y, (i % 3 == 0) ? 2 : 1, SSD1306_WHITE);
+    }
+    oled.display();
+    delay(16);
+  }
 }
 
 // ---------------- Kurulum ----------------
@@ -725,7 +799,7 @@ static void drawThermal() {
 
 // ---------------- Uygulamaya raporlama (USB seri, satır başına JSON) ----------------
 static void sendHello() {
-  Serial.println("{\"type\":\"hello\",\"dev\":\"WifiRadar\",\"fw\":\"1.7\",\"chip\":\"esp32s3\"}");
+  Serial.println("{\"type\":\"hello\",\"dev\":\"WifiRadar\",\"fw\":\"1.8\",\"chip\":\"esp32s3\"}");
 }
 
 static void jsonEsc(const char* in, char* out, size_t n) {
@@ -780,6 +854,7 @@ void setup() {
   if (!oled.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR)) {
     oledOk = false;
   }
+  bootSplash();
   csiQ = xQueueCreate(128, sizeof(CsiPkt));
   thermalInit();                          // WiFi'den ONCE: sicaksa radyo hic acilmaz
   {
@@ -914,7 +989,7 @@ void loop() {
   }
 
   static uint32_t lastDraw = 0;
-  if (now - lastDraw >= 100) {   // OLED 10 kare/sn
+  if (now - lastDraw >= ((phase == RUN && !thermalTrip) ? 33 : 100)) {   // radar 30 kare/sn, diger ekranlar 10
     lastDraw = now;
     if (thermalTrip) drawThermal();
     else { if (oledOk) oled.invertDisplay(false); if (phase == RUN) drawRadar(); else drawCalib(); }
