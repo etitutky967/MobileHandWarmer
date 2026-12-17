@@ -414,8 +414,8 @@ struct SplBub { float x, y, v, ph; };
 static SplBub splBub[7];
 static bool splInit = false;
 
-// Tek kare ciz. t: animasyon basindan beri ms. loopMode: yazi tamamlaninca durur, su/baloncuk surer,
-// her 10 sn'de yazi animasyonu bastan oynar.
+// Tek kare ciz. t: animasyon basindan beri ms. Giris efekti bir kez oynar; loopMode'da sonra
+// yazi sabit kalir, sadece su ve baloncuklar hareket eder.
 static void drawSplashFrame(uint32_t t, bool loopMode) {
   if (!oledOk) return;
   const char* l1 = "Diving into";
@@ -424,7 +424,7 @@ static void drawSplashFrame(uint32_t t, bool loopMode) {
     for (int i = 0; i < 7; i++) splBub[i] = { (float)(8 + i * 17), (float)(64 + i * 5), 0.5f + (i % 3) * 0.25f, i * 1.3f };
     splInit = true;
   }
-  uint32_t tt = loopMode ? (t % 10000) : t;    // yazi efekti dongusu
+  uint32_t tt = t;                             // giris efekti sadece bir kez; loop'ta yazi sabit kalir
   oled.clearDisplay();
   oled.setTextColor(SSD1306_WHITE);
   int n1 = min((int)strlen(l1), (int)(tt / 45));
@@ -861,7 +861,7 @@ static void drawThermal() {
 
 // ---------------- Uygulamaya raporlama (USB seri, satır başına JSON) ----------------
 static void sendHello() {
-  Serial.println("{\"type\":\"hello\",\"dev\":\"WifiRadar\",\"fw\":\"2.1\",\"chip\":\"esp32s3\"}");
+  Serial.println("{\"type\":\"hello\",\"dev\":\"WifiRadar\",\"fw\":\"2.2\",\"chip\":\"esp32s3\"}");
 }
 
 static void jsonEsc(const char* in, char* out, size_t n) {

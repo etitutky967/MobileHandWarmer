@@ -1602,7 +1602,7 @@ class OledMirror {
     g.fillStyle = '#000'; g.fillRect(0, 0, 128, 64);
     g.fillStyle = '#d6f0ff'; g.font = '8px monospace'; g.textBaseline = 'alphabetic';
     if (this.splashAt && Date.now() - this.splashAt < 2600) { this.drawSplash(Date.now() - this.splashAt); return; }
-    if (s && s.phase === 'idle' && Date.now() - this.at < 2000) { if (!this.idleAt) this.idleAt = Date.now(); this.drawSplash((Date.now() - this.idleAt) % 10000); return; }
+    if (s && s.phase === 'idle' && Date.now() - this.at < 2000) { if (!this.idleAt) this.idleAt = Date.now(); this.drawSplash(Date.now() - this.idleAt); return; }
     this.idleAt = 0;
     if (!s || Date.now() - this.at > 2000) { this.text('USB baglantisi yok', 4, 28); return; }
     if (s.phase === 'thermal' || s.thermal === 1) {
