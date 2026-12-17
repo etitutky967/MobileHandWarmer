@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Radar arcs and sensor dot inside the 66dp adaptive-icon safe zone (centre 54,54; radius 33 units). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#B8F35A"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:pathData="M54,42 A12,12 0 0 1 66,54" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#B8F35A"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:pathData="M54,33 A21,21 0 0 1 75,54" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#B8F35A"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:pathData="M54,24 A30,30 0 0 1 84,54" />
+    <path
+        android:fillColor="#B8F35A"
+        android:pathData="M54,54m-6,0a6,6 0 1,0 12,0a6,6 0 1,0 -12,0" />
+</vector>

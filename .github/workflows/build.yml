@@ -1,0 +1,33 @@
+name: WifiRadar APK
+
+on:
+  push:
+    branches: [wifiradar]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Derle
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon --stacktrace
+      - name: APK'yi wifiradar-apk dalina koy
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk WifiRadar.apk
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git checkout --orphan wifiradar-apk
+          git rm -rq --cached .
+          git add -f WifiRadar.apk
+          git commit -qm "WifiRadar APK ${GITHUB_SHA::7}"
+          git push -f origin wifiradar-apk

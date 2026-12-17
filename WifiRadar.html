@@ -1,0 +1,1948 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0B0D10">
+<meta name="color-scheme" content="dark">
+<meta name="description" content="WifiRadar: WiFi CSI ile insan varlığı ve yaklaşık mesafe algılama paneli.">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="WifiRadar">
+<title>WifiRadar</title>
+<link rel="manifest" href='data:application/manifest+json,{"name":"WifiRadar","short_name":"WifiRadar","lang":"tr","display":"standalone","background_color":"rgb(11,13,16)","theme_color":"rgb(11,13,16)","icons":[{"src":"data:image/svg+xml,<svg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27><rect width=%27100%27 height=%27100%27 rx=%2722%27 fill=%27rgb(11,13,16)%27/><circle cx=%2750%27 cy=%2750%27 r=%2712%27 fill=%27rgb(184,243,90)%27/></svg>","sizes":"any","type":"image/svg+xml"}]}'>
+<style>
+:root {
+  --bg: #0B0D10;
+  --tile: #15181D;
+  --line: #232830;
+  --line-soft: #1E222A;
+  --well: #1C2028;
+  --text: #F2F4F7;
+  --muted: #8A93A3;
+  --lime: #B8F35A;
+  --warn: #FFB547;
+  --danger: #FF5C5C;
+  --info: #5AC8FA;
+  --gap: 12px;
+  --radius: 24px;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+html, body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  overflow-x: hidden;
+}
+
+body {
+  font-family: system-ui, -apple-system, "Segoe UI", Inter, Roboto, "Helvetica Neue", Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding:
+    env(safe-area-inset-top)
+    env(safe-area-inset-right)
+    env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
+}
+
+.app {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 16px 16px 24px;
+}
+
+/* Header */
+.top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 4px 14px;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.mark {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--lime);
+  box-shadow: 0 0 0 4px rgba(184, 243, 90, 0.15);
+  flex: none;
+}
+
+.wordmark {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--tile);
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+  transition: color 200ms ease, border-color 200ms ease;
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--danger);
+  flex: none;
+  transition: background 200ms ease;
+}
+.dot.ok { background: var(--info); }
+.dot.demo { background: var(--warn); }
+
+.banner {
+  margin: 0 0 var(--gap);
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: rgba(255, 181, 71, 0.1);
+  border: 1px solid rgba(255, 181, 71, 0.35);
+  color: var(--warn);
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+/* Bento grid: 2 columns on phone */
+.grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-flow: row dense;
+  gap: var(--gap);
+}
+
+.tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  min-height: 150px;
+  padding: 18px;
+  background: var(--tile);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
+  overflow: hidden;
+  transition: box-shadow 200ms ease, border-color 200ms ease;
+}
+
+.tile.wide { grid-column: span 2; }
+
+.tile.is-human {
+  border-color: rgba(184, 243, 90, 0.45);
+  box-shadow:
+    0 0 0 1px rgba(184, 243, 90, 0.2),
+    0 0 28px rgba(184, 243, 90, 0.3);
+}
+
+.tile-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 20px;
+}
+
+.label {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.icon {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  transition: stroke 200ms ease;
+}
+.tile.is-human .icon { stroke: var(--lime); }
+
+.big {
+  font-size: clamp(30px, 9vw, 52px);
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transition: color 200ms ease;
+}
+.big.is-on { color: var(--lime); }
+
+.sub {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+/* Distance bar */
+.bar {
+  position: relative;
+  height: 6px;
+  margin-top: auto;
+  border-radius: 99px;
+  background: var(--well);
+  overflow: hidden;
+}
+.bar > span {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  background: var(--info);
+  border-radius: 99px;
+  transition: width 200ms ease, background 200ms ease;
+}
+
+.scale {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* Radar */
+.radar-wrap {
+  width: min(100%, 520px);
+  aspect-ratio: 1 / 1;
+  margin: 0 auto;
+}
+.radar-wrap canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.caption {
+  margin: 0;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* Motion chart */
+.motion {
+  display: block;
+  width: 100%;
+  height: 130px;
+}
+
+/* Signal source */
+.ssid {
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.kv {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  font-size: 13px;
+}
+.kv div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.kv dt { color: var(--muted); }
+.kv dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  transition: color 200ms ease;
+}
+.kv dd.warn { color: var(--warn); }
+
+.tag {
+  align-self: flex-start;
+  padding: 2px 8px;
+  border: 1px solid rgba(255, 181, 71, 0.4);
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--warn);
+}
+
+.tag-demo {
+  padding: 2px 8px;
+  border-color: rgba(255, 181, 71, 0.5);
+  color: var(--warn);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+/* Calibration ring */
+.ring-wrap {
+  position: relative;
+  width: 96px;
+  height: 96px;
+  margin: 4px auto 0;
+}
+.ring {
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+}
+.ring circle {
+  fill: none;
+  stroke-width: 5;
+}
+.ring-bg { stroke: var(--line); }
+.ring-fg {
+  stroke: var(--info);
+  stroke-linecap: round;
+  stroke-dasharray: 0 100;
+  transition: stroke-dasharray 200ms ease, stroke 200ms ease;
+}
+.ring-fg.done { stroke: var(--lime); }
+.ring-val {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Events */
+.events {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.events li {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+.events li:last-child { border-bottom: none; }
+.events time {
+  flex: none;
+  font-size: 13px;
+  color: var(--muted);
+}
+.events .ev-in { color: var(--lime); }
+.events .ev-out { color: var(--text); }
+.events .ev-cal { color: var(--info); }
+.events .ev-obj { color: var(--warn); }
+.events li.empty { color: var(--muted); }
+
+/* Device */
+.devline {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.log {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.log:empty { display: none; }
+
+.btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+}
+
+/* Buttons */
+.btn {
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  min-height: 44px;
+  padding: 10px 14px;
+  color: var(--text);
+  background: var(--well);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  cursor: pointer;
+  transition: background 200ms ease, border-color 200ms ease, color 200ms ease, opacity 200ms ease;
+}
+.btn:hover:not(:disabled) { background: #232830; }
+.btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.btn-block {
+  width: 100%;
+  margin-top: auto;
+  padding: 10px 8px;
+  font-size: 13px;
+  text-wrap: balance;
+}
+.btn-primary {
+  background: var(--lime);
+  border-color: transparent;
+  color: #0B0D10;
+}
+.btn-primary:hover:not(:disabled) { background: #c6f77a; }
+.btn[aria-pressed="true"] {
+  color: var(--warn);
+  border-color: rgba(255, 181, 71, 0.6);
+}
+
+/* Desktop: 4 columns, radar 2x2 at top-left */
+@media (min-width: 900px) {
+  .app { padding: 24px; }
+  .grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .tile-radar { grid-row: span 2; }
+  .big { font-size: clamp(40px, 4.2vw, 64px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; }
+}
+
+.oled-frame{background:#05070a;border:1px solid #232830;border-radius:14px;padding:14px;display:flex;justify-content:center}
+#oled{width:100%;max-width:512px;aspect-ratio:2/1;image-rendering:pixelated;image-rendering:crisp-edges;background:#000;border-radius:4px;box-shadow:0 0 24px rgba(90,200,250,.12)}
+
+</style>
+</head>
+<body>
+<div class="app">
+
+  <header class="top">
+    <div class="brand">
+      <span class="mark" aria-hidden="true"></span>
+      <span class="wordmark">WifiRadar</span>
+    </div>
+    <span class="pill" id="pill"><span class="dot" id="pillDot"></span><span id="pillText">Bağlantı yok</span></span>
+  </header>
+
+  <div class="banner" id="banner" hidden>Bu tarayıcı USB seri bağlantıyı desteklemiyor — bilgisayarda Chrome/Edge, telefonda güncel Chrome kullan.</div>
+
+  <main class="grid">
+
+    <!-- 1. Radar: 2x2 -->
+    <section class="tile wide tile-radar">
+      <div class="tile-head"><span class="label">Radar</span></div>
+      <div class="radar-wrap"><canvas id="radar" aria-label="Radar"></canvas></div>
+      <p class="caption">Yön ölçülmez · mesafe yaklaşık</p>
+    </section>
+
+    <!-- 2. Durum -->
+    <section class="tile tile-presence" id="tPresence">
+      <div class="tile-head">
+        <span class="label">Durum</span>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/></svg>
+      </div>
+      <div class="big" id="presenceVal">—</div>
+      <p class="sub" id="presenceSub">Bağlantı bekleniyor</p>
+    </section>
+
+    <!-- 3. Mesafe -->
+    <section class="tile" id="tDist">
+      <div class="tile-head"><span class="label">Mesafe</span></div>
+      <div class="big" id="distVal">—</div>
+      <div class="bar" aria-hidden="true"><span id="distBar"></span></div>
+      <div class="scale"><span>yakın</span><span>uzak</span></div>
+    </section>
+
+    <!-- 4. Hareket grafiği -->
+    <section class="tile wide tile-oled">
+      <div class="tile-head"><span class="label">OLED ekranı</span><span class="label" style="text-transform:none;letter-spacing:0">128×64 · ESP'deki görüntünün aynısı</span></div>
+      <div class="oled-frame"><canvas id="oled" width="128" height="64"></canvas></div>
+    </section>
+    <section class="tile wide">
+      <div class="tile-head">
+        <span class="label">Hareket grafiği</span>
+        <span class="sub">son 60 sn · eşik 1.0</span>
+      </div>
+      <canvas class="motion" id="motion" aria-label="Hareket grafiği"></canvas>
+    </section>
+
+    <!-- 5. Sinyal kaynağı -->
+    <section class="tile">
+      <div class="tile-head"><span class="label">Sinyal kaynağı</span></div>
+      <div class="ssid" id="ssid">—</div>
+      <dl class="kv">
+        <div><dt>Kanal</dt><dd id="ch">—</dd></div>
+        <div><dt>RSSI</dt><dd id="rssi">—</dd></div>
+        <div><dt>Paket/sn</dt><dd id="pps">—</dd></div>
+      </dl>
+      <span class="tag" id="ppsTag" hidden>zayıf</span>
+    </section>
+
+    <!-- 6. Kalibrasyon -->
+    <section class="tile">
+      <div class="tile-head"><span class="label">Kalibrasyon</span></div>
+      <div class="ring-wrap">
+        <svg class="ring" viewBox="0 0 64 64" aria-hidden="true">
+          <circle class="ring-bg" cx="32" cy="32" r="28"/>
+          <circle class="ring-fg" id="ringFg" cx="32" cy="32" r="28" pathLength="100"/>
+        </svg>
+        <span class="ring-val" id="calVal">0%</span>
+      </div>
+      <p class="sub" id="calState">Bağlantı bekleniyor</p>
+      <button class="btn btn-block" id="btnRecal" disabled>Yeniden kalibre et</button>
+    </section>
+
+    <!-- 7. Olaylar -->
+    <section class="tile wide">
+      <div class="tile-head"><span class="label">Olaylar</span></div>
+      <ol class="events" id="events">
+        <li class="empty">Henüz olay yok</li>
+      </ol>
+    </section>
+
+    <!-- 8. Cihaz -->
+    <section class="tile wide">
+      <div class="tile-head">
+        <span class="label">Cihaz</span>
+        <span class="tag tag-demo" id="demoTag" hidden>DEMO</span>
+      </div>
+      <div class="devline"><span class="dot" id="devDot"></span><span id="devText">Bağlantı yok</span></div>
+      <p class="sub">Çalışma süresi <span class="num" id="uptime">—</span></p>
+      <p class="log" id="logLine"></p>
+      <div class="btns">
+        <button class="btn btn-primary" id="btnConnect">Bağlan</button>
+        <button class="btn" id="btnRescan" disabled>Kaynağı değiştir</button>
+        <button class="btn" id="btnDemo" aria-pressed="false">Demo</button>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<script>
+// WifiRadar device link: Web Serial, WebUSB CDC-ACM fallback, and a demo mode.
+// Plain browser script. Defines the global class WifiRadarLink.
+// Protocol: newline-delimited JSON from the device; plain text lines to the device.
+class WifiRadarLink {
+  constructor() {
+    this.VID = 0x303A;
+    this.BAUD = 115200;
+    // Bridge mode: page served by the local Python bridge (wifiradar_bridge.py),
+    // which owns the COM port. Works in any browser (Firefox too).
+    this._bridge = /^https?:$/.test(location.protocol) && /^(127\.0\.0\.1|localhost)$/.test(location.hostname);
+    this.supported = this._bridge || !!(navigator.serial || navigator.usb);
+
+    this._listeners = {};
+    this._t = null;             // active transport record, null when closed
+    this._buf = '';             // partial line buffer
+    this._fw = null;            // firmware version from last hello
+    this._enc = new TextEncoder();
+    this._writeChain = Promise.resolve();
+    this._opening = false;
+    this._userDisconnected = false;
+    this._hotplugBound = false;
+    this._helloTimer = null;
+    this._retryTimer = null;
+
+    this._demo = false;
+    this._demoTimer = null;
+    this._dScanUntil = 0;
+    this._dCal0 = 0;
+    this._dRun = false;
+    this._dPresent = false;
+    this._dNextToggle = 0;
+    this._dPeriodNext = 0;
+    this._dPeriodUntil = 0;
+    this._dObjUntil = 0;
+    this._dDist = 0.5;
+    this._dUp0 = 0;
+  }
+
+  // ---------- event API ----------
+
+  on(name, cb) {
+    (this._listeners[name] = this._listeners[name] || []).push(cb);
+    return () => this.off(name, cb);
+  }
+
+  off(name, cb) {
+    const list = this._listeners[name];
+    if (!list) return;
+    const i = list.indexOf(cb);
+    if (i >= 0) list.splice(i, 1);
+  }
+
+  _emit(name, data) {
+    const list = this._listeners[name];
+    if (!list) return;
+    for (const cb of list.slice()) {
+      try { cb(data); } catch (e) { console.error('WifiRadarLink listener error', e); }
+    }
+  }
+
+  _log(msg) { this._emit('log', String(msg)); }
+
+  _status(connected, label) {
+    this._emit('status', { connected: !!connected, label: label, demo: false });
+  }
+
+  // ---------- public connection API ----------
+
+  // Reopen a previously granted device without a user gesture, and watch for hot-plug.
+  async autoConnect() {
+    if (this._bridge) return this._bridgeOpen();
+    if (!this.supported) {
+      this._emit('status', { connected: false, label: 'Desteklenmiyor', demo: false });
+      return false;
+    }
+    this._bindHotplug();
+    if (this._demo) return false;
+    if (!this._t && !this._opening) {
+      try {
+        if (navigator.serial) {
+          const ports = await navigator.serial.getPorts();
+          const port = ports.find(p => p.getInfo().usbVendorId === this.VID);
+          if (port) await this._openDevice('serial', port);
+        } else {
+          const devs = await navigator.usb.getDevices();
+          const dev = devs.find(d => d.vendorId === this.VID);
+          if (dev) await this._openDevice('usb', dev);
+        }
+      } catch (e) {
+        this._log('Otomatik bağlantı hatası: ' + (e && e.message ? e.message : e));
+      }
+    }
+    if (!this._t && !this._opening) this._status(false, 'Bağlantı yok');
+    return !!this._t;
+  }
+
+  // Must be called from a user click (requestPort / requestDevice).
+  async connect() {
+    if (this._bridge) { if (this._demo) this._stopDemo(); return this._bridgeOpen(); }
+    if (!this.supported) {
+      this._log('Web Serial / WebUSB desteklenmiyor');
+      return false;
+    }
+    this._userDisconnected = false;
+    this._bindHotplug();
+    this._stopRetry();
+    if (this._demo) this._stopDemo();
+    try {
+      if (navigator.serial) {
+        const port = await navigator.serial.requestPort({ filters: [{ usbVendorId: this.VID }] });
+        return await this._openDevice('serial', port);
+      }
+      const dev = await navigator.usb.requestDevice({ filters: [{ vendorId: this.VID }] });
+      return await this._openDevice('usb', dev);
+    } catch (e) {
+      this._log('Seçim iptal edildi veya hata: ' + (e && e.message ? e.message : e));
+      return false;
+    }
+  }
+
+  async disconnect() {
+    this._userDisconnected = true;
+    this._stopRetry();
+    if (this._demo) this._stopDemo();
+    await this._teardown('Bağlantı kesildi', false);
+    this._status(false, 'Bağlantı yok');
+  }
+
+  // Sends one line. Adds the trailing newline. Works on both transports and in demo mode.
+  send(text) {
+    const line = String(text).replace(/\r?\n$/, '');
+    if (this._demo) {
+      this._demoCommand(line.trim());
+      return true;
+    }
+    if (this._bridge) {
+      fetch('/cmd', { method: 'POST', body: line }).catch(() => {});
+      return true;
+    }
+    const t = this._t;
+    if (!t) {
+      this._log('Gönderilemedi: bağlantı yok');
+      return false;
+    }
+    this._writeBytes(t, this._enc.encode(line + '\n'));
+    return true;
+  }
+
+  setDemo(on) {
+    on = !!on;
+    if (on === this._demo) return;
+    if (on) {
+      this._stopRetry();
+      if (this._t) this._teardown('Demo modu açıldı', false);
+      this._demo = true;
+      const now = performance.now();
+      this._dUp0 = now;
+      this._dScanUntil = 0;
+      this._dPeriodUntil = 0;
+      this._dObjUntil = 0;
+      this._dPeriodNext = now + 20000;
+      this._dDist = 0.5;
+      this._demoStartCal(now);
+      this._demoTimer = setInterval(() => this._demoTick(), 100);   // 10 Hz
+      this._emit('status', { connected: false, label: 'DEMO', demo: true });
+    } else {
+      this._stopDemo();
+      this.autoConnect();
+    }
+  }
+
+  // ---------- device opening ----------
+
+  async _openDevice(kind, dev) {
+    if (this._opening) return false;
+    this._opening = true;
+    try {
+      if (this._t) await this._teardown('Yeniden bağlanıyor', false);
+      if (kind === 'serial') await this._openSerial(dev);
+      else await this._openUsb(dev);
+      this._stopRetry();
+      return true;
+    } catch (e) {
+      this._log('Bağlantı açılamadı: ' + (e && e.message ? e.message : e));
+      if (!this._t) this._status(false, 'Bağlantı yok');
+      return false;
+    } finally {
+      this._opening = false;
+    }
+  }
+
+  async _openSerial(port) {
+    await port.open({ baudRate: this.BAUD, dataBits: 8, stopBits: 1, parity: 'none', bufferSize: 4096 });
+    try {
+      // Assert DTR/RTS so the CDC device starts sending. Ignored where unsupported.
+      await port.setSignals({ dataTerminalReady: true, requestToSend: true });
+    } catch (e) { /* optional */ }
+    try {
+      const decoder = new TextDecoderStream();
+      const pipeDone = port.readable.pipeTo(decoder.writable).catch(() => {});
+      const t = {
+        kind: 'serial',
+        dev: port,
+        reader: decoder.readable.getReader(),
+        writer: port.writable.getWriter(),
+        pipeDone: pipeDone,
+        helloSeen: false,
+      };
+      this._begin(t);
+    } catch (e) {
+      await port.close().catch(() => {});
+      throw e;
+    }
+  }
+
+  // WebUSB CDC-ACM fallback (used when navigator.serial is missing).
+  async _openUsb(dev) {
+    await dev.open();
+    try {
+      if (dev.configuration === null) await dev.selectConfiguration(1);
+
+      let data = null;   // CDC data interface (class 0x0A) with bulk in/out endpoints
+      let commIf = -1;   // CDC communications interface (class 0x02)
+      for (const iface of dev.configuration.interfaces) {
+        for (const alt of iface.alternates) {
+          if (alt.interfaceClass === 0x0A && !data) {
+            const inEp = alt.endpoints.find(e => e.direction === 'in' && e.type === 'bulk');
+            const outEp = alt.endpoints.find(e => e.direction === 'out' && e.type === 'bulk');
+            if (inEp && outEp) {
+              data = {
+                num: iface.interfaceNumber,
+                alt: alt.alternateSetting,
+                inEp: inEp.endpointNumber,
+                outEp: outEp.endpointNumber,
+              };
+            }
+          }
+          if (alt.interfaceClass === 0x02 && commIf < 0) commIf = iface.interfaceNumber;
+        }
+      }
+      if (!data) throw new Error('CDC veri arayüzü bulunamadı');
+
+      const claimed = [];
+      if (commIf >= 0) {
+        try {
+          await dev.claimInterface(commIf);
+          claimed.push(commIf);
+        } catch (e) {
+          this._log('Kontrol arayüzü alınamadı: ' + e.message);
+        }
+      }
+      await dev.claimInterface(data.num);
+      claimed.push(data.num);
+      if (data.alt) await dev.selectAlternateInterface(data.num, data.alt);
+
+      if (claimed.indexOf(commIf) >= 0) {
+        // SET_LINE_CODING: 115200 baud, 1 stop bit, no parity, 8 data bits.
+        const coding = new ArrayBuffer(7);
+        const dv = new DataView(coding);
+        dv.setUint32(0, this.BAUD, true);
+        dv.setUint8(4, 0);
+        dv.setUint8(5, 0);
+        dv.setUint8(6, 8);
+        try {
+          await dev.controlTransferOut(
+            { requestType: 'class', recipient: 'interface', request: 0x20, value: 0, index: commIf },
+            coding);
+          // SET_CONTROL_LINE_STATE: DTR=1, RTS=0.
+          await dev.controlTransferOut(
+            { requestType: 'class', recipient: 'interface', request: 0x22, value: 0x01, index: commIf });
+        } catch (e) {
+          this._log('CDC kontrol transferi hatası: ' + e.message);
+        }
+      }
+
+      this._begin({ kind: 'usb', dev: dev, data: data, claimed: claimed, helloSeen: false });
+    } catch (e) {
+      await dev.close().catch(() => {});
+      throw e;
+    }
+  }
+
+  // Common start for both transports: publish, start reading, send hello.
+  _begin(t) {
+    this._t = t;
+    this._buf = '';
+    this._fw = null;
+    this._status(true, 'Bağlanıyor…');
+    if (t.kind === 'serial') this._readSerial(t);
+    else this._readUsb(t);
+
+    this._writeBytes(t, this._enc.encode('hello\n'));
+    clearTimeout(this._helloTimer);
+    // Retry hello once if the device has not answered yet.
+    this._helloTimer = setTimeout(() => {
+      if (this._t === t && !t.helloSeen) this._writeBytes(t, this._enc.encode('hello\n'));
+    }, 2000);
+  }
+
+  // ---------- reading ----------
+
+  async _readSerial(t) {
+    try {
+      for (;;) {
+        const { value, done } = await t.reader.read();
+        if (done) break;
+        if (value) this._feed(t, value);
+      }
+    } catch (e) {
+      // Port lost or closed. Handled below.
+    }
+    this._onLost(t);
+  }
+
+  async _readUsb(t) {
+    const decoder = new TextDecoder();
+    try {
+      while (t === this._t) {
+        const res = await t.dev.transferIn(t.data.inEp, 64);
+        if (res.status === 'stall') {
+          await t.dev.clearHalt('in', t.data.inEp);
+          continue;
+        }
+        if (res.status === 'ok' && res.data && res.data.byteLength > 0) {
+          this._feed(t, decoder.decode(res.data, { stream: true }));
+        }
+      }
+    } catch (e) {
+      // Device lost or transfer aborted. Handled below.
+    }
+    this._onLost(t);
+  }
+
+  // Line buffering: split on '\n', keep the partial tail.
+  _feed(t, text) {
+    if (t !== this._t) return;
+    this._buf += text;
+    if (this._buf.length > 65536) {
+      this._buf = '';
+      this._log('Satır tamponu taştı, sıfırlandı');
+      return;
+    }
+    let nl;
+    while ((nl = this._buf.indexOf('\n')) >= 0) {
+      const line = this._buf.slice(0, nl).trim();
+      this._buf = this._buf.slice(nl + 1);
+      if (line) this._handleLine(t, line);
+    }
+  }
+
+  _handleLine(t, line) {
+    let msg;
+    try {
+      msg = JSON.parse(line);
+    } catch (e) {
+      // Not JSON (for example debug output). Ignore, but keep a short log entry.
+      this._log('ham satır: ' + line.slice(0, 120));
+      return;
+    }
+    if (!msg || typeof msg !== 'object') return;
+    switch (msg.type) {
+      case 'hello':
+        t.helloSeen = true;
+        this._fw = msg.fw || '?';
+        this._emit('hello', msg);
+        this._status(true, 'Bağlı · WifiRadar fw ' + this._fw);
+        break;
+      case 'state':
+        this._emit('state', msg);
+        break;
+      case 'event':
+        this._emit('event', msg);
+        break;
+      default:
+        // Unknown type: ignored per protocol.
+        break;
+    }
+  }
+
+  // ---------- writing ----------
+
+  // Writes are serialized through one promise chain so lines never interleave.
+  _writeBytes(t, bytes) {
+    this._writeChain = this._writeChain.then(async () => {
+      if (t.kind === 'serial') await t.writer.write(bytes);
+      else await t.dev.transferOut(t.data.outEp, bytes);
+    }).catch((e) => this._log('Yazma hatası: ' + (e && e.message ? e.message : e)));
+  }
+
+  // ---------- teardown and retry ----------
+
+  _onLost(t) {
+    if (t !== this._t) return;   // already torn down on purpose
+    this._teardown('Bağlantı koptu', true);
+  }
+
+  async _teardown(reason, retry) {
+    const t = this._t;
+    if (!t) return;
+    // Clear state first so stale callbacks from this transport are ignored.
+    this._t = null;
+    clearTimeout(this._helloTimer);
+    this._buf = '';
+    this._fw = null;
+    this._writeChain = Promise.resolve();
+    this._status(false, 'Bağlantı yok');
+    this._log(reason);
+    try {
+      if (t.kind === 'serial') {
+        try { await t.reader.cancel(); } catch (e) { /* ignore */ }
+        try { await t.pipeDone; } catch (e) { /* ignore */ }
+        try { t.writer.releaseLock(); } catch (e) { /* ignore */ }
+        await t.dev.close();
+      } else {
+        for (const n of t.claimed) {
+          try { await t.dev.releaseInterface(n); } catch (e) { /* ignore */ }
+        }
+        await t.dev.close();
+      }
+    } catch (e) {
+      this._log('Kapatma hatası: ' + (e && e.message ? e.message : e));
+    }
+    if (retry && !this._userDisconnected && !this._demo) this._startRetry();
+  }
+
+  // After an unexpected loss, poll for the device again every 2 s until it returns.
+  _startRetry() {
+    if (this._retryTimer) return;
+    this._retryTimer = setInterval(() => {
+      if (this._userDisconnected || this._demo || this._t) {
+        this._stopRetry();
+        return;
+      }
+      this.autoConnect();
+    }, 2000);
+  }
+
+  _stopRetry() {
+    if (this._retryTimer) clearInterval(this._retryTimer);
+    this._retryTimer = null;
+  }
+
+  // ---------- hot-plug ----------
+
+  _bindHotplug() {
+    if (this._hotplugBound) return;
+    this._hotplugBound = true;
+    if (navigator.serial) {
+      navigator.serial.addEventListener('connect', (e) => this._onPlugged('serial', e.target));
+      navigator.serial.addEventListener('disconnect', (e) => this._onUnplugged('serial', e.target));
+    } else if (navigator.usb) {
+      navigator.usb.addEventListener('connect', (e) => this._onPlugged('usb', e.device));
+      navigator.usb.addEventListener('disconnect', (e) => this._onUnplugged('usb', e.device));
+    }
+  }
+
+  _onPlugged(kind, dev) {
+    if (!dev || this._demo || this._t || this._opening || this._userDisconnected) return;
+    const vid = kind === 'serial' ? dev.getInfo().usbVendorId : dev.vendorId;
+    if (vid !== this.VID) return;
+    this._openDevice(kind, dev);
+  }
+
+  _onUnplugged(kind, dev) {
+    if (!this._t || this._t.kind !== kind || this._t.dev !== dev) return;
+    this._teardown('Cihaz çıkarıldı', true);
+  }
+
+  // ---------- demo mode ----------
+
+  _stopDemo() {
+    if (this._demoTimer) clearInterval(this._demoTimer);
+    this._demoTimer = null;
+    this._demo = false;
+    this._status(false, 'Bağlantı yok');
+  }
+
+  // Restart calibration from time t0 (ms, performance.now clock).
+  _demoStartCal(t0) {
+    if (this._dPresent) {
+      this._dPresent = false;
+      this._emit('event', { type: 'event', ev: 'human_out' });
+    }
+    this._dCal0 = t0;
+    this._dRun = false;
+  }
+
+  _demoCommand(cmd) {
+    const now = performance.now();
+    if (cmd === 'recal') {
+      this._dPeriodUntil = 0;
+      this._dObjUntil = 0;
+      this._demoStartCal(now);
+    } else if (cmd === 'rescan') {
+      this._dPeriodUntil = 0;
+      this._dObjUntil = 0;
+      this._dScanUntil = now + 1500;
+      this._demoStartCal(now + 1500);
+    } else if (cmd === 'hello') {
+      this._emit('hello', { type: 'hello', dev: 'WifiRadar', fw: '1.1', chip: 'esp32s3' });
+    }
+    this._log('DEMO > ' + cmd);
+  }
+
+  // One synthetic state frame, called at 10 Hz.
+  _demoTick() {
+    const now = performance.now();
+
+    // Phase and calibration progress: scan, then select/baseline ramp over 6 s, then run.
+    let phase, cal;
+    if (now < this._dScanUntil) {
+      phase = 'scan';
+      cal = 0;
+    } else {
+      const tc = (now - this._dCal0) / 1000;
+      if (tc < 6) {
+        phase = tc < 1 ? 'select' : 'baseline';
+        cal = Math.max(0, tc / 6);
+      } else {
+        phase = 'run';
+        cal = 1;
+      }
+    }
+
+    const running = phase === 'run';
+    if (running && !this._dRun) {
+      this._dRun = true;
+      this._dNextToggle = now + 3000;
+      this._emit('event', { type: 'event', ev: 'calibrated' });
+    }
+
+    const thr = running ? 3.4e-5 : 0;
+    let mv = 1.2e-5 * (0.8 + 0.4 * Math.random());   // idle noise floor while calibrating
+    let ratio = 0;
+    let human = 0;
+    let dist = -1;
+    let periodic = false;
+    let obj = false;
+
+    if (running) {
+      // A fan-like periodic segment every ~30-40 s. The firmware filters it out.
+      if (now >= this._dPeriodNext && now >= this._dPeriodUntil) {
+        this._dPeriodUntil = now + 6000;
+        this._dObjUntil = now + 7500;   // obj stays set 1.5 s after the segment
+        this._dPeriodNext = now + 30000 + Math.random() * 10000;
+        this._dNextToggle = this._dPeriodUntil + 3000;
+        if (this._dPresent) {
+          this._dPresent = false;
+          this._emit('event', { type: 'event', ev: 'human_out' });
+        }
+        this._emit('event', { type: 'event', ev: 'object' });
+      }
+      periodic = now < this._dPeriodUntil;
+      obj = now < this._dObjUntil;
+
+      // A person walks in or out roughly every 10 s (about 4-6 s per state).
+      if (!periodic && now >= this._dNextToggle) {
+        this._dPresent = !this._dPresent;
+        this._dNextToggle = now + 4000 + Math.random() * 2000;
+        if (this._dPresent) this._dDist = 0.2 + Math.random() * 0.6;
+        this._emit('event', { type: 'event', ev: this._dPresent ? 'human_in' : 'human_out' });
+      }
+
+      if (this._dPresent) {
+        human = 1;
+        this._dDist = Math.min(0.95, Math.max(0.05, this._dDist + (Math.random() - 0.5) * 0.03));
+        dist = this._dDist;
+        ratio = 1.4 + 0.5 * Math.sin(now / 700) + (Math.random() - 0.5) * 0.4;
+      } else if (periodic) {
+        ratio = 1.15 + 0.25 * Math.sin(now / 1600 * 2 * Math.PI) + (Math.random() - 0.5) * 0.05;
+      } else {
+        ratio = 0.3 + (Math.random() - 0.5) * 0.12;
+      }
+      ratio = Math.max(0, ratio);
+      mv = ratio * thr;
+    }
+
+    this._emit('state', {
+      type: 'state',
+      phase: phase,
+      cal: Number(cal.toFixed(3)),
+      pps: 46 + Math.round((Math.random() - 0.5) * 6),
+      mv: Number(mv.toPrecision(3)),
+      thr: thr,
+      ratio: Number(ratio.toFixed(3)),
+      human: human,
+      periodic: periodic ? 1 : 0,
+      obj: obj ? 1 : 0,
+      dist: dist < 0 ? -1 : Number(dist.toFixed(2)),
+      ssid: 'DEMO-AP',
+      ch: 6,
+      rssi: -54 + Math.round(Math.sin(now / 5000) * 3 + (Math.random() - 0.5) * 2),
+      up: Math.floor((now - this._dUp0) / 1000),
+    });
+  }
+  // ---------- local bridge transport (Server-Sent Events + POST) ----------
+  _bridgeOpen() {
+    if (this._es) return Promise.resolve(!!this._bt);
+    const t = { kind: 'bridge', helloSeen: false };
+    this._bt = null;
+    const es = new EventSource('/events');
+    this._es = es;
+    es.addEventListener('line', (e) => {
+      if (this._demo) return;
+      this._t = this._bt = t;
+      this._handleLine(t, e.data);
+    });
+    es.addEventListener('port', (e) => {
+      let p = {};
+      try { p = JSON.parse(e.data); } catch (_) {}
+      if (this._demo) return;
+      if (p.connected) {
+        this._t = this._bt = t;
+        t.helloSeen = false;
+        this._status(true, 'Bağlı · ' + (p.port || 'USB'));
+        fetch('/cmd', { method: 'POST', body: 'hello' }).catch(() => {});
+      } else {
+        this._t = this._bt = null;
+        this._status(false, 'ESP bekleniyor (USB)');
+      }
+    });
+    es.onerror = () => { if (!this._demo) this._status(false, 'Köprü kapalı — WifiRadar-Ac.bat çalışıyor mu?'); };
+    return Promise.resolve(true);
+  }
+
+}
+
+</script>
+<script>
+/*
+ * WifiRadar - radar view. Plain browser JS, defines global class RadarView.
+ *   var view = new RadarView(canvasEl);
+ *   view.update(state);   // Protocol `state` object, or null when disconnected
+ *   view.destroy();       // optional cleanup
+ * Animates itself with requestAnimationFrame. Square: uses min(width, height).
+ */
+(function () {
+  'use strict';
+
+  var TWO_PI = Math.PI * 2;
+  var HALF_PI = Math.PI / 2;
+  var SWEEP_MS = 3000;          // one revolution
+  var BINS = 120;               // echo angle bins (3 degrees each)
+  var BIN_STEP = TWO_PI / BINS;
+  var ECHO_MS = 3000;           // echo fade time
+  var STALE_MS = 2000;          // no state for this long = disconnected look
+  var TRAIL = 1.0;              // trailing wedge length in rad (~57 deg)
+  var WEDGE_SLICES = 40;        // fallback when createConicGradient is missing
+  var LIME = '#B8F35A';
+  var LIME_RGB = '184,243,90';
+  var WEDGE_EDGE = 'rgba(' + LIME_RGB + ',0)';
+  var WEDGE_PEAK = 'rgba(' + LIME_RGB + ',0.38)';
+  var MUTED = '#8A93A3';
+  var TEXT = '#F2F4F7';
+  var DANGER = '#FF5C5C';
+  var FONT = 'Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+  var RINGS = [[0.3, 'yakın'], [0.6, 'orta'], [0.9, 'uzak']];
+
+  var FALLBACK_FILLS = [];
+  for (var fi = 0; fi < WEDGE_SLICES; fi++) {
+    FALLBACK_FILLS.push('rgba(' + LIME_RGB + ',' + (0.38 * (fi + 1) / WEDGE_SLICES).toFixed(3) + ')');
+  }
+
+  function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+  function roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  // Trailing wedge behind the sweep line (sweep at angle phi, canvas convention).
+  function drawWedge(ctx, c, R, phi) {
+    if (typeof ctx.createConicGradient === 'function') {
+      var g = ctx.createConicGradient(phi - TRAIL, c, c);
+      var o = TRAIL / TWO_PI;
+      g.addColorStop(0, WEDGE_EDGE);
+      g.addColorStop(o, WEDGE_PEAK);
+      g.addColorStop(o + 0.0005, WEDGE_EDGE);
+      g.addColorStop(1, WEDGE_EDGE);
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.moveTo(c, c);
+      ctx.arc(c, c, R, 0, TWO_PI);
+      ctx.closePath();
+      ctx.fill();
+      return;
+    }
+    var span = TRAIL / WEDGE_SLICES;
+    var start = phi - TRAIL;
+    for (var i = 0; i < WEDGE_SLICES; i++) {
+      var a0 = start + i * span;
+      ctx.fillStyle = FALLBACK_FILLS[i];
+      ctx.beginPath();
+      ctx.moveTo(c, c);
+      ctx.arc(c, c, R, a0, a0 + span * 1.02);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  class RadarView {
+    constructor(canvas) {
+      this.canvas = canvas;
+      this.ctx = canvas.getContext('2d');
+      this.state = null;
+      this.lastUpdate = 0;
+      this.targetDist = 0.5;     // latest reported distance (0..1)
+      this.dispDist = 0.5;       // smoothed distance used for drawing
+      this.cal = 0;
+      this.binTime = new Float64Array(BINS).fill(-1e9);
+      this.binDist = new Float32Array(BINS);
+      this.lastPos = -1;         // sweep position in bins at last frame
+      this.S = 0;                // size in CSS px
+      this.k = 1;                // backing pixels per CSS px
+      this.dpr = 0;
+      this.lastFrame = 0;
+      this.alive = true;
+      this.onFrame = this.onFrame.bind(this);
+      this.onResize = this.onResize.bind(this);
+      this.resize();
+      this.ro = null;
+      if (typeof ResizeObserver !== 'undefined') {
+        this.ro = new ResizeObserver(this.onResize);
+        this.ro.observe(canvas);
+      }
+      window.addEventListener('resize', this.onResize);
+      this.raf = requestAnimationFrame(this.onFrame);
+    }
+
+    update(state) {
+      if (!state || typeof state !== 'object') {
+        this.state = null;
+        return;
+      }
+      this.state = state;
+      this.lastUpdate = performance.now();
+      if (typeof state.dist === 'number' && state.dist >= 0) {
+        this.targetDist = clamp(state.dist, 0, 1);
+      }
+    }
+
+    destroy() {
+      this.alive = false;
+      cancelAnimationFrame(this.raf);
+      if (this.ro) this.ro.disconnect();
+      window.removeEventListener('resize', this.onResize);
+    }
+
+    onResize() { this.resize(); }
+
+    // Square backing store: min(width, height) in CSS px, times devicePixelRatio.
+    resize() {
+      var c = this.canvas;
+      var rect = c.getBoundingClientRect();
+      var w = c.clientWidth || rect.width;
+      var h = c.clientHeight || rect.height;
+      var S = Math.floor(Math.min(w, h));
+      if (!S) return;
+      var dpr = window.devicePixelRatio || 1;
+      var px = Math.max(1, Math.round(S * dpr));
+      this.S = S;
+      this.dpr = dpr;
+      this.k = px / S;
+      if (c.width !== px) c.width = px;
+      if (c.height !== px) c.height = px;
+    }
+
+    onFrame(now) {
+      if (!this.alive) return;
+      this.raf = requestAnimationFrame(this.onFrame);
+      if ((window.devicePixelRatio || 1) !== this.dpr) this.resize();
+      if (!this.S) return;
+      var dt = this.lastFrame ? clamp(now - this.lastFrame, 0, 100) : 16;
+      this.lastFrame = now;
+      this.draw(now, dt);
+    }
+
+    draw(now, dt) {
+      var ctx = this.ctx;
+      var S = this.S, k = this.k;
+      var c = S / 2;
+      var R = c - Math.max(6, S * 0.03);
+      var u = S / 300;                       // design unit (300 px reference)
+      var st = this.state;
+      var stale = !st || (now - this.lastUpdate) > STALE_MS;
+      var live = !stale && st.phase === 'run';
+      var calibrating = !stale && !live;
+      var echo = live && !!st.human;
+
+      // Smooth the distance so echoes glide instead of jumping.
+      if (!stale && typeof st.dist === 'number' && st.dist >= 0) {
+        this.targetDist = clamp(st.dist, 0, 1);
+      }
+      this.dispDist += (this.targetDist - this.dispDist) * (1 - Math.exp(-dt / 250));
+      if (!stale) this.cal = clamp(Number(st.cal) || 0, 0, 1);
+
+      // Sweep: 1 revolution per SWEEP_MS, starts at top, runs clockwise.
+      var frac = (now % SWEEP_MS) / SWEEP_MS;
+      var phi = -HALF_PI + frac * TWO_PI;
+      var pos = frac * BINS;
+
+      // Mark every echo bin the sweep crossed since the last frame.
+      var prev = this.lastPos < 0 ? pos : this.lastPos;
+      var from = Math.floor(prev);
+      var to = Math.floor(pos < prev ? pos + BINS : pos);
+      if (to - from >= BINS) from = to - BINS + 1;
+      this.lastPos = pos;
+      if (echo) {
+        for (var m = from; m <= to; m++) {
+          var bi = ((m % BINS) + BINS) % BINS;
+          this.binTime[bi] = now;
+          this.binDist[bi] = this.dispDist;
+        }
+      }
+
+      ctx.setTransform(k, 0, 0, k, 0, 0);
+      ctx.clearRect(0, 0, S, S);
+      ctx.globalAlpha = 1;
+
+      // Crosshair.
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(138,147,163,0.16)';
+      ctx.beginPath();
+      ctx.moveTo(c - R, c); ctx.lineTo(c + R, c);
+      ctx.moveTo(c, c - R); ctx.lineTo(c, c + R);
+      ctx.stroke();
+
+      // Outer edge and three dotted range rings with tiny labels.
+      ctx.strokeStyle = 'rgba(138,147,163,0.22)';
+      ctx.beginPath();
+      ctx.arc(c, c, R, 0, TWO_PI);
+      ctx.stroke();
+      ctx.setLineDash([2, 4]);
+      ctx.strokeStyle = 'rgba(138,147,163,0.45)';
+      ctx.font = Math.max(9, Math.round(S * 0.03)) + 'px ' + FONT;
+      ctx.fillStyle = MUTED;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'bottom';
+      for (var r = 0; r < RINGS.length; r++) {
+        var rr = RINGS[r][0] * R;
+        ctx.beginPath();
+        ctx.arc(c, c, rr, 0, TWO_PI);
+        ctx.stroke();
+        ctx.fillText(RINGS[r][1], c + 3, c - rr - 1);
+      }
+      ctx.setLineDash([]);
+
+      // Calibration: subtle pulsing ring.
+      if (calibrating) {
+        var pulse = 0.5 + 0.5 * Math.sin(now / 350);
+        ctx.globalAlpha = 0.15 + 0.25 * pulse;
+        ctx.strokeStyle = LIME;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(c, c, R * (0.6 + 0.04 * pulse), 0, TWO_PI);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+
+      var sweepAlpha = calibrating ? 0.5 : 1;
+
+      // Trailing wedge and sweep line.
+      if (!stale) {
+        ctx.globalAlpha = sweepAlpha;
+        drawWedge(ctx, c, R, phi);
+        ctx.strokeStyle = LIME;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(c, c);
+        ctx.lineTo(c + R * Math.cos(phi), c + R * Math.sin(phi));
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+
+      // Echo arcs: each bin fades linearly over ECHO_MS.
+      if (!stale) {
+        ctx.strokeStyle = LIME;
+        ctx.lineWidth = Math.max(2, 4 * u);
+        ctx.lineCap = 'butt';
+        for (var b = 0; b < BINS; b++) {
+          var age = now - this.binTime[b];
+          if (age < 0 || age >= ECHO_MS) continue;
+          ctx.globalAlpha = 0.9 * (1 - age / ECHO_MS);
+          var er = (0.15 + 0.8 * this.binDist[b]) * R;
+          var s0 = -HALF_PI + b * BIN_STEP;
+          ctx.beginPath();
+          ctx.arc(c, c, er, s0, s0 + BIN_STEP);
+          ctx.stroke();
+        }
+        ctx.globalAlpha = 1;
+      }
+
+      // Person glyph where the sweep crosses the echo ring.
+      if (echo) {
+        var gr = (0.15 + 0.8 * this.dispDist) * R;
+        var gx = c + gr * Math.cos(phi);
+        var gy = c + gr * Math.sin(phi);
+        ctx.strokeStyle = LIME;
+        ctx.fillStyle = LIME;
+        ctx.lineWidth = 1.6 * u;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.arc(gx, gy - 6 * u, 2.6 * u, 0, TWO_PI);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(gx, gy - 2.5 * u); ctx.lineTo(gx, gy + 4 * u);
+        ctx.moveTo(gx - 3.5 * u, gy); ctx.lineTo(gx + 3.5 * u, gy);
+        ctx.moveTo(gx, gy + 4 * u); ctx.lineTo(gx - 2.5 * u, gy + 9 * u);
+        ctx.moveTo(gx, gy + 4 * u); ctx.lineTo(gx + 2.5 * u, gy + 9 * u);
+        ctx.stroke();
+      }
+
+      // Sensor: center dot with glow.
+      if (!stale) {
+        ctx.save();
+        ctx.shadowColor = LIME;
+        ctx.shadowBlur = 10;
+        ctx.fillStyle = LIME;
+        ctx.beginPath();
+        ctx.arc(c, c, 3 * u, 0, TWO_PI);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Status text (sits below center so the sensor dot stays visible).
+      var fpx = Math.max(12, Math.round(S * 0.055));
+      ctx.font = '600 ' + fpx + 'px ' + FONT;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      var py = c + S * 0.16;
+      if (calibrating) {
+        var label = 'Kalibrasyon %' + Math.round(this.cal * 100);
+        var tw = ctx.measureText(label).width;
+        ctx.fillStyle = 'rgba(21,24,29,0.88)';
+        roundRect(ctx, c - tw / 2 - 8, py - fpx * 0.75, tw + 16, fpx * 1.5, fpx * 0.4);
+        ctx.fill();
+        ctx.fillStyle = TEXT;
+        ctx.fillText(label, c, py);
+      }
+
+      // Disconnected: dim everything and say so.
+      if (stale) {
+        ctx.fillStyle = 'rgba(21,24,29,0.6)';
+        ctx.fillRect(0, 0, S, S);
+        ctx.fillStyle = DANGER;
+        ctx.fillText('Bağlantı yok', c, py);
+      }
+    }
+  }
+
+  window.RadarView = RadarView;
+})();
+
+</script>
+<script>
+// OledMirror: draws exactly what the 128x64 SSD1306 on the ESP shows,
+// re-implemented from the firmware's drawRadar()/drawCalib() using the same state.
+class OledMirror {
+  constructor(canvas) {
+    this.c = canvas; this.c.width = 128; this.c.height = 64;
+    this.g = canvas.getContext('2d');
+    this.s = null; this.at = 0;
+    this.BINS = 60; this.echo = new Uint8Array(60); this.echoR = new Uint8Array(60);
+    this.sweep = 0; this.dir = 1;
+    setInterval(() => this.frame(), 50);          // same 20 fps as firmware
+  }
+  update(s) { this.s = s; this.at = Date.now(); }
+  px(x, y) { this.g.fillRect(x | 0, y | 0, 1, 1); }
+  text(t, x, y) { this.g.fillText(t, x, y + 7); }
+  line(x0, y0, x1, y1) {
+    let dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0), sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1, e = dx + dy;
+    for (;;) { this.px(x0, y0); if (x0 === x1 && y0 === y1) break; const e2 = 2 * e;
+      if (e2 >= dy) { e += dy; x0 += sx; } if (e2 <= dx) { e += dx; y0 += sy; } }
+  }
+  binXY(b, r) { const a = Math.PI - (b + 0.5) * Math.PI / this.BINS;
+    return [64 + Math.round(Math.cos(a) * r), 63 - Math.round(Math.sin(a) * r)]; }
+  person(x, y) {
+    this.g.fillRect(x - 1, y - 5, 3, 3);
+    this.line(x, y - 2, x, y + 1); this.line(x, y - 1, x - 2, y + 1); this.line(x, y - 1, x + 2, y + 1);
+    this.line(x, y + 2, x - 2, y + 4); this.line(x, y + 2, x + 2, y + 4);
+  }
+  frame() {
+    const g = this.g, s = this.s;
+    g.fillStyle = '#000'; g.fillRect(0, 0, 128, 64);
+    g.fillStyle = '#d6f0ff'; g.font = '8px monospace'; g.textBaseline = 'alphabetic';
+    if (!s || Date.now() - this.at > 2000) { this.text('USB baglantisi yok', 4, 28); return; }
+    if (s.phase === 'scan') { this.text('WiFi yayini araniyor', 0, 20); this.text('(baglanmadan)', 0, 32); return; }
+    if (s.phase !== 'run') {
+      this.text('KALIBRASYON', 0, 0); this.text('Hareket etme ya da', 0, 14); this.text('odadan cik...', 0, 24);
+      g.strokeStyle = '#d6f0ff'; g.lineWidth = 1; g.strokeRect(0.5, 40.5, 127, 9);
+      g.fillRect(2, 42, Math.round(124 * (s.cal || 0)), 6);
+      this.text((s.pps | 0) + ' pkt/sn', 0, 54); if ((s.pps | 0) < 20) this.text('az paket!', 72, 54);
+      return;
+    }
+    this.text(s.human ? 'INSAN: VAR' : 'INSAN: YOK', 0, 0);
+    this.text(s.obj ? 'NESNE x' : String(s.pps | 0).padStart(3) + 'pps', 80, 0);
+    for (let ring = 1; ring <= 3; ring++) {
+      const rr = 52 * ring / 3;
+      for (let d = 0; d <= 180; d += (ring === 3 ? 3 : 6)) { const a = d * Math.PI / 180;
+        this.px(64 + Math.round(Math.cos(a) * rr), 63 - Math.round(Math.sin(a) * rr)); }
+    }
+    g.fillRect(12, 63, 105, 1); g.fillRect(62, 61, 5, 3); g.fillRect(63, 60, 3, 1);
+    const [sx, sy] = this.binXY(this.sweep, 52); this.line(64, 63, sx, sy);
+    const R = 52 * (s.dist >= 0 ? s.dist : 0.5);
+    if (s.human) { this.echo[this.sweep] = 255; this.echoR[this.sweep] = Math.round(R); }
+    for (let b = 0; b < this.BINS; b++) {
+      if (!this.echo[b]) continue;
+      const [x, y] = this.binXY(b, this.echoR[b]);
+      if (this.echo[b] > 170) g.fillRect(x - 1, y - 1, 3, 3);
+      else if (this.echo[b] > 60 || (b & 1)) this.px(x, y);
+      this.echo[b] = this.echo[b] > 5 ? this.echo[b] - 5 : 0;
+    }
+    if (s.human) { const [px, py] = this.binXY(this.sweep, R); this.person(px, py); }
+    this.sweep += this.dir; if (this.sweep >= this.BINS - 1 || this.sweep <= 0) this.dir = -this.dir;
+  }
+}
+
+</script>
+<script>
+(function () {
+  'use strict';
+
+  var HIST_MAX = 600;           // 60 s at 10 Hz
+  var LIVE_TIMEOUT_MS = 3000;   // no state for this long = stale
+  var MAX_EVENTS = 8;
+  var TEXT_MUTED = '#8A93A3';
+  var LIME = '#B8F35A';
+  var INFO = '#5AC8FA';
+  var WARN = '#FFB547';
+
+  function $(id) { return document.getElementById(id); }
+
+  var link = new WifiRadarLink();
+  var radar = new RadarView($('radar'));
+  var oled = new OledMirror($('oled'));
+  var motionCanvas = $('motion');
+
+  var conn = { connected: false, label: 'Bağlantı yok', demo: false };
+  var last = null;              // latest state object
+  var lastStateAt = 0;
+  var hist = [];                // {r: ratio, h: human 0/1}
+  var events = [];              // {t: ms, ev: string}
+  var uptimeSec = 0;
+
+  var PHASE_TEXT = {
+    scan: 'WiFi kaynağı aranıyor',
+    select: 'Kaynak seçiliyor',
+    baseline: 'Temel ölçüm alınıyor',
+    run: 'Hazır'
+  };
+
+  var EVENT_LABEL = {
+    human_in: ['İnsan girdi', 'ev-in'],
+    human_out: ['İnsan çıktı', 'ev-out'],
+    calibrated: ['Kalibrasyon bitti', 'ev-cal'],
+    object: ['Nesne filtrelendi', 'ev-obj']
+  };
+
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+
+  function fmtTime(ms) {
+    var d = new Date(ms);
+    return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+  }
+
+  function fmtUptime(sec) {
+    sec = Math.floor(sec);
+    var d = Math.floor(sec / 86400);
+    var h = Math.floor((sec % 86400) / 3600);
+    var m = Math.floor((sec % 3600) / 60);
+    var s = sec % 60;
+    if (d) return d + ' g ' + h + ' sa';
+    if (h) return h + ' sa ' + m + ' dk';
+    if (m) return m + ' dk ' + s + ' sn';
+    return s + ' sn';
+  }
+
+  function isLive() {
+    return (conn.connected || conn.demo) && !!last && (Date.now() - lastStateAt) < LIVE_TIMEOUT_MS;
+  }
+
+  /* ---------- Render: header, device ---------- */
+
+  function renderStatus() {
+    var pillText = conn.demo ? 'Demo' : (conn.connected ? 'Bağlı' : 'Bağlantı yok');
+    var pillDotClass = conn.demo ? 'demo' : (conn.connected ? 'ok' : '');
+    $('pillText').textContent = pillText;
+    $('pillDot').className = 'dot ' + pillDotClass;
+    $('pill').style.color = conn.connected || conn.demo ? '#F2F4F7' : TEXT_MUTED;
+
+    $('devDot').className = 'dot ' + pillDotClass;
+    $('devText').textContent = conn.label || (conn.connected ? 'Bağlı' : 'Bağlantı yok');
+    $('demoTag').hidden = !conn.demo;
+
+    $('btnConnect').disabled = !link.supported || conn.connected;
+    $('btnRescan').disabled = !link.supported || !conn.connected;
+    $('btnRecal').disabled = !conn.connected;
+    $('btnDemo').setAttribute('aria-pressed', conn.demo ? 'true' : 'false');
+  }
+
+  function fmtUptimeLine() {
+    $('uptime').textContent = (last && (conn.connected || conn.demo)) ? fmtUptime(uptimeSec) : '—';
+  }
+
+  /* ---------- Render: presence, distance ---------- */
+
+  function renderPresence() {
+    var live = isLive();
+    var human = live && last.human === 1;
+    var tile = $('tPresence');
+    var val = $('presenceVal');
+
+    tile.classList.toggle('is-human', human);
+    val.classList.toggle('is-on', human);
+
+    if (!live) {
+      val.textContent = '—';
+      $('presenceSub').textContent = conn.connected || conn.demo ? 'Veri bekleniyor' : 'Bağlantı bekleniyor';
+      return;
+    }
+    val.textContent = human ? 'VAR' : 'YOK';
+    var sub;
+    if (last.periodic === 1) sub = 'Periyodik hareket filtrelendi (fan/makine)';
+    else if (last.obj === 1) sub = 'Nesne filtrelendi';
+    else if (human) sub = 'Düzensiz hareket son 4 sn';
+    else sub = 'Hareket algılanmadı';
+    $('presenceSub').textContent = sub;
+  }
+
+  function renderDist() {
+    var live = isLive();
+    var human = live && last.human === 1;
+    var valEl = $('distVal');
+    var bar = $('distBar');
+
+    if (!human || last.dist < 0) {
+      valEl.textContent = '—';
+      bar.style.width = '0%';
+      return;
+    }
+    var d = Math.max(0, Math.min(1, last.dist));
+    valEl.textContent = d < 0.35 ? 'YAKIN' : (d < 0.7 ? 'ORTA' : 'UZAK');
+    bar.style.width = (d * 100).toFixed(1) + '%';
+    bar.style.background = d < 0.35 ? LIME : (d < 0.7 ? INFO : WARN);
+  }
+
+  /* ---------- Render: signal source ---------- */
+
+  function renderSignal() {
+    var live = isLive();
+    var ppsEl = $('pps');
+    var weak = live && last.pps < 30;
+
+    $('ssid').textContent = live && last.ssid ? last.ssid : '—';
+    $('ch').textContent = live && last.ch ? String(last.ch) : '—';
+    $('rssi').textContent = live ? last.rssi + ' dBm' : '—';
+    ppsEl.textContent = live ? last.pps + '/sn' : '—';
+    ppsEl.classList.toggle('warn', weak);
+    $('ppsTag').hidden = !weak;
+  }
+
+  /* ---------- Render: calibration ---------- */
+
+  function renderCal() {
+    var live = isLive();
+    var cal = live ? Math.max(0, Math.min(1, last.cal)) : 0;
+    var pct = Math.round(cal * 100);
+    var ring = $('ringFg');
+
+    ring.setAttribute('stroke-dasharray', pct + ' 100');
+    ring.classList.toggle('done', live && last.phase === 'run');
+    $('calVal').textContent = pct + '%';
+
+    if (!live) $('calState').textContent = 'Bağlantı bekleniyor';
+    else $('calState').textContent = PHASE_TEXT[last.phase] || 'Bilinmeyen durum';
+  }
+
+  /* ---------- Render: motion chart ---------- */
+
+  function sizeCanvas(canvas) {
+    var dpr = window.devicePixelRatio || 1;
+    var w = canvas.clientWidth;
+    var h = canvas.clientHeight;
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+    var ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { ctx: ctx, w: w, h: h };
+  }
+
+  function drawMotion() {
+    var s = sizeCanvas(motionCanvas);
+    var ctx = s.ctx, w = s.w, h = s.h;
+    var padY = 10;
+    var plotH = h - padY * 2;
+    ctx.clearRect(0, 0, w, h);
+
+    var maxR = 2;
+    for (var i = 0; i < hist.length; i++) if (hist[i].r > maxR) maxR = hist[i].r;
+
+    function xAt(i) { return (i / (HIST_MAX - 1)) * w; }
+    function yAt(r) {
+      var v = Math.max(0, Math.min(maxR, r));
+      return padY + plotH - (v / maxR) * plotH;
+    }
+
+    // Dashed threshold at ratio 1.0
+    var yT = yAt(1);
+    ctx.save();
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = 'rgba(138,147,163,0.6)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, yT);
+    ctx.lineTo(w, yT);
+    ctx.stroke();
+    ctx.restore();
+    ctx.fillStyle = TEXT_MUTED;
+    ctx.font = '11px system-ui, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText('eşik 1.0', w, yT - 3);
+
+    if (hist.length < 2) return;
+
+    // Lime fill under the line, only over runs of human=1 samples
+    var runStart = -1;
+    for (var k = 0; k <= hist.length; k++) {
+      var inRun = k < hist.length && hist[k].h === 1;
+      if (inRun && runStart < 0) runStart = k;
+      if (!inRun && runStart >= 0) {
+        var end = k - 1;
+        ctx.beginPath();
+        ctx.moveTo(xAt(runStart), padY + plotH);
+        for (var j = runStart; j <= end; j++) ctx.lineTo(xAt(j), yAt(hist[j].r));
+        ctx.lineTo(xAt(end), padY + plotH);
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(184,243,90,0.18)';
+        ctx.fill();
+        runStart = -1;
+      }
+    }
+
+    // Line
+    var human = last && last.human === 1;
+    ctx.beginPath();
+    for (var n = 0; n < hist.length; n++) {
+      var x = xAt(n), y = yAt(hist[n].r);
+      if (n === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.lineWidth = 2;
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = human ? LIME : INFO;
+    ctx.stroke();
+  }
+
+  /* ---------- Render: all ---------- */
+
+  function renderAll() {
+    renderStatus();
+    fmtUptimeLine();
+    renderPresence();
+    renderDist();
+    renderSignal();
+    renderCal();
+    renderEvents();
+    drawMotion();
+  }
+
+  function renderEvents() {
+    var list = $('events');
+    list.textContent = '';
+    if (!events.length) {
+      var empty = document.createElement('li');
+      empty.className = 'empty';
+      empty.textContent = 'Henüz olay yok';
+      list.appendChild(empty);
+      return;
+    }
+    for (var i = 0; i < events.length; i++) {
+      var e = events[i];
+      var meta = EVENT_LABEL[e.ev] || ['Olay', ''];
+      var li = document.createElement('li');
+      var t = document.createElement('time');
+      t.textContent = fmtTime(e.t);
+      var label = document.createElement('span');
+      label.className = meta[1];
+      label.textContent = meta[0];
+      li.appendChild(t);
+      li.appendChild(label);
+      list.appendChild(li);
+    }
+  }
+
+  function showLog(msg) {
+    $('logLine').textContent = String(msg || '').slice(0, 160);
+  }
+
+  function pushEvent(ev) {
+    events.unshift({ t: Date.now(), ev: ev });
+    if (events.length > MAX_EVENTS) events.length = MAX_EVENTS;
+    renderEvents();
+  }
+
+  /* ---------- Link wiring ---------- */
+
+  link.on('state', function (s) {
+    last = s;
+    lastStateAt = Date.now();
+    uptimeSec = Number(s.up) || 0;
+    hist.push({ r: Number(s.ratio) || 0, h: s.human === 1 ? 1 : 0 });
+    if (hist.length > HIST_MAX) hist.splice(0, hist.length - HIST_MAX);
+    renderAll();
+    radar.update(s);
+    oled.update(s);
+  });
+
+  link.on('status', function (st) {
+    conn = {
+      connected: !!st.connected,
+      label: st.label || '',
+      demo: !!st.demo
+    };
+    if (!conn.connected && !conn.demo) last = null;
+    renderAll();
+  });
+
+  link.on('event', function (e) {
+    if (e && EVENT_LABEL[e.ev]) pushEvent(e.ev);
+  });
+
+  link.on('hello', function (h) {
+    if (h && h.fw) showLog('Cihaz hazır · fw ' + h.fw);
+  });
+
+  link.on('log', function (msg) { showLog(msg); });
+
+  /* ---------- Controls ---------- */
+
+  $('btnConnect').addEventListener('click', function () {
+    Promise.resolve()
+      .then(function () { return link.connect(); })
+      .catch(function (err) { showLog(err && err.message ? err.message : 'Bağlantı kurulamadı'); });
+  });
+
+  $('btnRecal').addEventListener('click', function () {
+    if (conn.connected) link.send('recal');
+  });
+
+  $('btnRescan').addEventListener('click', function () {
+    if (!conn.connected) return;
+    if (!window.confirm('Kaynak değiştirilsin mi? Cihaz yeniden başlayacak.')) return;
+    link.send('rescan');
+  });
+
+  $('btnDemo').addEventListener('click', function () {
+    link.setDemo(!conn.demo);
+  });
+
+  window.addEventListener('resize', drawMotion);
+
+  /* ---------- Startup ---------- */
+
+  if (!link.supported) {
+    $('banner').hidden = false;
+  }
+
+  renderAll();
+
+  // Keep staleness, uptime and "live" checks fresh even without new samples.
+  setInterval(renderAll, 1000);
+
+  Promise.resolve()
+    .then(function () { return link.autoConnect(); })
+    .catch(function (err) { showLog(err && err.message ? err.message : 'Otomatik bağlantı hatası'); });
+})();
+
+</script>
+</body>
+</html>

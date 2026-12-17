@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0B0D10">
+<meta name="color-scheme" content="dark">
+<meta name="description" content="WifiRadar: WiFi CSI ile insan varlığı ve yaklaşık mesafe algılama paneli.">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="WifiRadar">
+<title>WifiRadar</title>
+<link rel="manifest" href='data:application/manifest+json,{"name":"WifiRadar","short_name":"WifiRadar","lang":"tr","display":"standalone","background_color":"rgb(11,13,16)","theme_color":"rgb(11,13,16)","icons":[{"src":"data:image/svg+xml,<svg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27><rect width=%27100%27 height=%27100%27 rx=%2722%27 fill=%27rgb(11,13,16)%27/><circle cx=%2750%27 cy=%2750%27 r=%2712%27 fill=%27rgb(184,243,90)%27/></svg>","sizes":"any","type":"image/svg+xml"}]}'>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="app">
+
+  <header class="top">
+    <div class="brand">
+      <span class="mark" aria-hidden="true"></span>
+      <span class="wordmark">WifiRadar</span>
+    </div>
+    <span class="pill" id="pill"><span class="dot" id="pillDot"></span><span id="pillText">Bağlantı yok</span></span>
+  </header>
+
+  <div class="banner" id="banner" hidden>Bu tarayıcı USB seri bağlantıyı desteklemiyor — bilgisayarda Chrome/Edge, telefonda güncel Chrome kullan.</div>
+
+  <main class="grid">
+
+    <!-- 1. Radar: 2x2 -->
+    <section class="tile wide tile-radar">
+      <div class="tile-head"><span class="label">Radar</span></div>
+      <div class="radar-wrap"><canvas id="radar" aria-label="Radar"></canvas></div>
+      <p class="caption">Yön ölçülmez · mesafe yaklaşık</p>
+    </section>
+
+    <!-- 2. Durum -->
+    <section class="tile tile-presence" id="tPresence">
+      <div class="tile-head">
+        <span class="label">Durum</span>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/></svg>
+      </div>
+      <div class="big" id="presenceVal">—</div>
+      <p class="sub" id="presenceSub">Bağlantı bekleniyor</p>
+    </section>
+
+    <!-- 3. Mesafe -->
+    <section class="tile" id="tDist">
+      <div class="tile-head"><span class="label">Mesafe</span></div>
+      <div class="big" id="distVal">—</div>
+      <div class="bar" aria-hidden="true"><span id="distBar"></span></div>
+      <div class="scale"><span>yakın</span><span>uzak</span></div>
+    </section>
+
+    <!-- 4. Hareket grafiği -->
+    <section class="tile wide tile-oled">
+      <div class="tile-head"><span class="label">OLED ekranı</span><span class="label" style="text-transform:none;letter-spacing:0">128×64 · ESP'deki görüntünün aynısı</span></div>
+      <div class="oled-frame"><canvas id="oled" width="128" height="64"></canvas></div>
+    </section>
+    <section class="tile wide">
+      <div class="tile-head">
+        <span class="label">Hareket grafiği</span>
+        <span class="sub">son 60 sn · eşik 1.0</span>
+      </div>
+      <canvas class="motion" id="motion" aria-label="Hareket grafiği"></canvas>
+    </section>
+
+    <!-- 5. Sinyal kaynağı -->
+    <section class="tile">
+      <div class="tile-head"><span class="label">Sinyal kaynağı</span></div>
+      <div class="ssid" id="ssid">—</div>
+      <dl class="kv">
+        <div><dt>Kanal</dt><dd id="ch">—</dd></div>
+        <div><dt>RSSI</dt><dd id="rssi">—</dd></div>
+        <div><dt>Paket/sn</dt><dd id="pps">—</dd></div>
+      </dl>
+      <span class="tag" id="ppsTag" hidden>zayıf</span>
+    </section>
+
+    <!-- 6. Kalibrasyon -->
+    <section class="tile">
+      <div class="tile-head"><span class="label">Kalibrasyon</span></div>
+      <div class="ring-wrap">
+        <svg class="ring" viewBox="0 0 64 64" aria-hidden="true">
+          <circle class="ring-bg" cx="32" cy="32" r="28"/>
+          <circle class="ring-fg" id="ringFg" cx="32" cy="32" r="28" pathLength="100"/>
+        </svg>
+        <span class="ring-val" id="calVal">0%</span>
+      </div>
+      <p class="sub" id="calState">Bağlantı bekleniyor</p>
+      <button class="btn btn-block" id="btnRecal" disabled>Yeniden kalibre et</button>
+    </section>
+
+    <!-- 7. Olaylar -->
+    <section class="tile wide">
+      <div class="tile-head"><span class="label">Olaylar</span></div>
+      <ol class="events" id="events">
+        <li class="empty">Henüz olay yok</li>
+      </ol>
+    </section>
+
+    <!-- 8. Cihaz -->
+    <section class="tile wide">
+      <div class="tile-head">
+        <span class="label">Cihaz</span>
+        <span class="tag tag-demo" id="demoTag" hidden>DEMO</span>
+      </div>
+      <div class="devline"><span class="dot" id="devDot"></span><span id="devText">Bağlantı yok</span></div>
+      <p class="sub">Çalışma süresi <span class="num" id="uptime">—</span></p>
+      <p class="log" id="logLine"></p>
+      <div class="btns">
+        <button class="btn btn-primary" id="btnConnect">Bağlan</button>
+        <button class="btn" id="btnRescan" disabled>Kaynağı değiştir</button>
+        <button class="btn" id="btnDemo" aria-pressed="false">Demo</button>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<script src="serial.js"></script>
+<script src="radar.js"></script>
+<script src="oled.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

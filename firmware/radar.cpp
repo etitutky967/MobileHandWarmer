@@ -1,0 +1,522 @@
+/*
+  WifiRadar — ESP32-S3 Super Mini + 0.96" I2C OLED (SSD1306 128x64)
+  WiFi CSI ile insan hareketi algılama, OLED'de radar görünümü.
+
+  Yöntem: ESPectre (github.com/francescopace/espectre) MVS yaklaşımı
+    1) En güçlü yakın AP'ye saniyede ~50 probe request at -> cevaplardan CSI al
+    2) Her paket: seçili 12 alt taşıyıcının genliklerinden "uzaysal türbülans"
+       = std/ortalama (AGC kazanç değişimlerinden etkilenmez)
+    3) Türbülansın 50 paketlik hareketli varyansı > eşik  => hareket
+    4) Eşik = kalibrasyondaki (boş oda) varyansların P95'i x K
+  İnsan / nesne ayrımı:
+    - Sabit nesneler (masa, dolap) kalibrasyonda zemine gömülür, hiç görünmez.
+    - Periyodik hareket (vantilatör, titreşen cihaz) otokorelasyonla yakalanır
+      ve "NESNE" olarak filtrelenir; radara sadece düzensiz (insan) hareket düşer.
+  Önemli sınır: Tek antenli tek alıcı YÖN (açı) ölçemez. Radar sadece
+  yaklaşık MESAFE halkası gösterir (sinyal bozulması güçlü = yakın).
+
+  Bağlantı (OLED pin sırası GND-VCC-SCL-SDA ise direkt yan yana takılır):
+    OLED GND -> GND
+    OLED VCC -> 3V3
+    OLED SCL -> GPIO13
+    OLED SDA -> GPIO12
+  BOOT: 1-6 sn basılı tutup bırak -> yeniden kalibrasyon; 6 sn+ -> kaynak ağı yeniden seç.
+*/
+
+#include <Arduino.h>
+#include <WiFi.h>
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+#include "esp_wifi.h"
+#include <math.h>
+
+// ---------------- KULLANICI AYARLARI ----------------
+// Hicbir aga BAGLANMAZ, sifre gerekmez. Acilista cevredeki en guclu WiFi agini
+// bulur, ona saniyede ~50 "probe request" gonderir ve gelen probe response +
+// beacon paketlerinin CSI'sini okur. Yakinda herhangi bir WiFi yayini olan
+// her yerde calisir (telefon hotspot'u da olur).
+
+#define PIN_SDA 12
+#define PIN_SCL 13
+#define OLED_ADDR 0x3C        // bazı modüller 0x3D
+
+#define PROBE_INTERVAL_MS 20  // ~50 yoklama/sn
+#define MV_WINDOW 50          // hareketli varyans penceresi (paket)
+#define THRESH_K 2.5f         // eşik çarpanı (yanlış alarm çoksa 3.0 yap)
+#define HOLD_MS 4000          // son insan hareketinden sonra "VAR" kalma süresi
+#define MIN_MOTION_PKTS 12    // kısa sıçramaları yok saymak için ardışık paket
+#define PERIODIC_LIMIT 0.60f  // otokorelasyon tepe eşiği (nesne)
+// ----------------------------------------------------
+
+#define RECAL_PIN 0
+Adafruit_SSD1306 oled(128, 64, &Wire, -1);
+
+// LLTF: 64 alt taşıyıcı; 0 (DC) ve 27..37 (kenar/boş) geçersiz.
+// ESP32-S3'te tamponun ilk 4 baytı (alt taşıyıcı 0 ve 1) donanım nedeniyle bozuk -> 1 de atlanır.
+#define N_SC 51
+#define N_SEL 12
+static const uint8_t SC_IDX[N_SC] = {
+  2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,
+  38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63};
+
+struct CsiPkt { uint8_t amp[N_SC]; };
+static QueueHandle_t csiQ;
+static uint8_t routerMac[6];
+static volatile uint32_t pktCount = 0;
+static uint32_t ppsShown = 0;
+static volatile int targetRssi = 0;
+
+// ---------- CSI callback (WiFi task'ında çalışır: hafif tut) ----------
+static void csiCb(void*, wifi_csi_info_t* info) {
+  if (!info || !info->buf || info->len < 128) return;
+  if (memcmp(info->mac, routerMac, 6) != 0) return;
+  CsiPkt p;
+  const int8_t* b = info->buf;
+  for (int i = 0; i < N_SC; i++) {
+    int k = SC_IDX[i] * 2;
+    float im = b[k], re = b[k + 1];
+    float a = sqrtf(im * im + re * re);
+    p.amp[i] = a > 255 ? 255 : (uint8_t)a;
+  }
+  targetRssi = (targetRssi * 7 + info->rx_ctrl.rssi) / 8;
+  xQueueSend(csiQ, &p, 0);
+  pktCount = pktCount + 1;
+}
+
+// ---------- Sinyal işleme durumu ----------
+enum Phase { SELECT, BASELINE, RUN };
+static Phase phase = SELECT;
+static const int N_SELECT = 250, N_BASE = 600;
+static int phaseCnt = 0;
+static double scSum[N_SC], scSq[N_SC];
+static uint8_t sel[N_SEL];
+
+static float tBuf[MV_WINDOW]; static int tPos = 0, tFill = 0;
+static float baseMv[N_BASE];
+static float threshold = 1e9f;
+
+#define HIST 256
+static float hist[HIST]; static int hPos = 0;
+
+static float mvNow = 0, ratioEma = 0;
+static int motionRun = 0;
+static bool periodic = false; static int periodicHits = 0;
+static uint32_t lastHumanMs = 0, lastObjectMs = 0;
+static bool humanPresent = false;
+static bool oledOk = true;
+static bool scanning = true;
+
+static void resetCalib() {
+  phase = SELECT; phaseCnt = 0; tPos = tFill = 0; hPos = 0;
+  memset(scSum, 0, sizeof(scSum)); memset(scSq, 0, sizeof(scSq));
+  memset(hist, 0, sizeof(hist));
+  threshold = 1e9f; humanPresent = false; lastHumanMs = 0;
+}
+
+static void selectSubcarriers() {
+  // NBVI benzeri: en kararlı (en düşük değişkenlik katsayısı) alt taşıyıcılar,
+  // komşu olmayacak şekilde (aralık >= 2)
+  float cv[N_SC]; bool used[N_SC] = {0};
+  for (int i = 0; i < N_SC; i++) {
+    double m = scSum[i] / N_SELECT;
+    double v = scSq[i] / N_SELECT - m * m;
+    cv[i] = (m > 1.0) ? (float)(sqrt(fmax(v, 0)) / m) : 1e9f;
+  }
+  int n = 0;
+  while (n < N_SEL) {
+    int best = -1;
+    for (int i = 0; i < N_SC; i++) {
+      if (used[i]) continue;
+      bool nearSel = false;
+      for (int j = 0; j < n; j++) if (abs(sel[j] - i) < 2) nearSel = true;
+      if (nearSel) continue;
+      if (best < 0 || cv[i] < cv[best]) best = i;
+    }
+    if (best < 0) break;
+    used[best] = true; sel[n++] = best;
+  }
+  while (n < N_SEL) sel[n] = n * 4, n++;  // olmazsa yedek
+}
+
+static float turbulence(const CsiPkt& p) {
+  float s = 0, s2 = 0;
+  for (int i = 0; i < N_SEL; i++) { float a = p.amp[sel[i]]; s += a; s2 += a * a; }
+  float m = s / N_SEL;
+  if (m < 1) return 0;
+  float v = s2 / N_SEL - m * m;
+  return sqrtf(fmaxf(v, 0)) / m;
+}
+
+static float pushMovingVar(float t) {
+  tBuf[tPos] = t; tPos = (tPos + 1) % MV_WINDOW;
+  if (tFill < MV_WINDOW) tFill++;
+  float s = 0; for (int i = 0; i < tFill; i++) s += tBuf[i];
+  float m = s / tFill, v = 0;
+  for (int i = 0; i < tFill; i++) { float d = tBuf[i] - m; v += d * d; }
+  return v / tFill;
+}
+
+static int cmpf(const void* a, const void* b) {
+  float x = *(const float*)a, y = *(const float*)b; return (x > y) - (x < y);
+}
+
+// Periyodiklik: türbülans geçmişinin otokorelasyonu, gecikme 4..25 paket
+// (~4..25 Hz @100pps). Vantilatör/motor gibi düzenli hareket yüksek tepe verir;
+// insan hareketi düzensiz ve yavaştır.
+static float periodicityPeak() {
+  static float x[HIST];
+  float m = 0;
+  for (int i = 0; i < HIST; i++) { x[i] = hist[(hPos + i) % HIST]; m += x[i]; }
+  m /= HIST;
+  float e0 = 0;
+  for (int i = 0; i < HIST; i++) { x[i] -= m; e0 += x[i] * x[i]; }
+  if (e0 < 1e-9f) return 0;
+  float r[27] = {0};
+  for (int l = 3; l <= 26; l++) {
+    float s = 0;
+    for (int i = 0; i + l < HIST; i++) s += x[i] * x[i + l];
+    r[l] = s / e0;
+  }
+  float peak = 0;
+  for (int l = 4; l <= 25; l++)
+    if (r[l] > r[l - 1] && r[l] >= r[l + 1] && r[l] > peak) peak = r[l];
+  return peak;
+}
+
+static void processPacket(const CsiPkt& p) {
+  if (phase == SELECT) {
+    float m = 0; for (int i = 0; i < N_SC; i++) m += p.amp[i];
+    m /= N_SC; if (m < 1) m = 1;
+    for (int i = 0; i < N_SC; i++) { double a = p.amp[i] / m; scSum[i] += a; scSq[i] += a * a; }
+    if (++phaseCnt >= N_SELECT) { selectSubcarriers(); phase = BASELINE; phaseCnt = 0; }
+    return;
+  }
+  float t = turbulence(p);
+  hist[hPos] = t; hPos = (hPos + 1) % HIST;
+  float mv = pushMovingVar(t);
+  mvNow = mv;
+
+  if (phase == BASELINE) {
+    if (tFill >= MV_WINDOW) baseMv[phaseCnt++] = mv;
+    if (phaseCnt >= N_BASE) {
+      static float tmp[N_BASE];
+      memcpy(tmp, baseMv, sizeof(tmp));
+      qsort(tmp, N_BASE, sizeof(float), cmpf);
+      float p95 = tmp[(int)(N_BASE * 0.95f)];
+      threshold = fmaxf(p95 * THRESH_K, 1e-6f);
+      phase = RUN;
+      Serial.println("{\"type\":\"event\",\"ev\":\"calibrated\"}");
+    }
+    return;
+  }
+
+  // RUN
+  bool motion = mv > threshold;
+  motionRun = motion ? motionRun + 1 : 0;
+  float ratio = mv / threshold;
+  if (motion) ratioEma = ratioEma * 0.9f + ratio * 0.1f;
+}
+
+static uint32_t lastPeriodicCheck = 0;
+static void updateClassifier() {
+  uint32_t now = millis();
+  if (phase != RUN) return;
+  if (now - lastPeriodicCheck >= 250) {
+    lastPeriodicCheck = now;
+    bool active = mvNow > threshold;
+    float pk = (active && ppsShown >= 30) ? periodicityPeak() : 0;
+    periodicHits = (active && pk > PERIODIC_LIMIT) ? min(periodicHits + 1, 4) : max(periodicHits - 1, 0);
+    periodic = periodicHits >= 2;
+  }
+  if (motionRun >= MIN_MOTION_PKTS) {
+    if (periodic) lastObjectMs = now;
+    else lastHumanMs = now;
+  }
+  bool hp = lastHumanMs && (now - lastHumanMs < HOLD_MS);
+  if (hp != humanPresent) Serial.println(hp ? "{\"type\":\"event\",\"ev\":\"human_in\"}" : "{\"type\":\"event\",\"ev\":\"human_out\"}");
+  humanPresent = hp;
+}
+
+// ---------------- Ekran ----------------
+#define CX 64
+#define CY 63
+#define R 52
+#define BINS 60
+static uint8_t echo[BINS];
+static uint8_t echoR[BINS];
+static int sweep = 0, sweepDir = 1;   // 0..BINS-1
+
+static float distNorm() {
+  // Güçlü bozulma ~ yakın. Kaba bir tahmin: oran 1 -> uzak, oran >=25 -> çok yakın
+  float r = fmaxf(ratioEma, 1.0f);
+  float d = 1.0f - logf(r) / logf(25.0f);
+  return fminf(fmaxf(d, 0.18f), 0.95f);
+}
+
+static void binXY(int bin, float rad, int& x, int& y) {
+  float a = PI - (bin + 0.5f) * PI / BINS;   // soldan sağa
+  x = CX + (int)lroundf(cosf(a) * rad);
+  y = CY - (int)lroundf(sinf(a) * rad);
+}
+
+static void drawPerson(int x, int y) {
+  oled.fillCircle(x, y - 4, 1, SSD1306_WHITE);
+  oled.drawFastVLine(x, y - 2, 4, SSD1306_WHITE);
+  oled.drawLine(x, y - 1, x - 2, y + 1, SSD1306_WHITE);
+  oled.drawLine(x, y - 1, x + 2, y + 1, SSD1306_WHITE);
+  oled.drawLine(x, y + 2, x - 2, y + 4, SSD1306_WHITE);
+  oled.drawLine(x, y + 2, x + 2, y + 4, SSD1306_WHITE);
+}
+
+
+static void drawCalib() {
+  oled.clearDisplay();
+  oled.setTextSize(1); oled.setTextColor(SSD1306_WHITE);
+  oled.setCursor(0, 0);  oled.print("KALIBRASYON");
+  oled.setCursor(0, 14); oled.print("Hareket etme ya da");
+  oled.setCursor(0, 24); oled.print("odadan cik...");
+  int total = N_SELECT + N_BASE;
+  int done = (phase == SELECT) ? phaseCnt : N_SELECT + phaseCnt;
+  oled.drawRect(0, 40, 128, 10, SSD1306_WHITE);
+  oled.fillRect(2, 42, (int)(124.0f * done / total), 6, SSD1306_WHITE);
+  oled.setCursor(0, 54); oled.printf("%lu pkt/sn", (unsigned long)ppsShown);
+  if (ppsShown < 20) { oled.setCursor(72, 54); oled.print("az paket!"); }
+  oled.display();
+}
+
+static void drawRadar() {
+  oled.clearDisplay();
+  oled.setTextSize(1); oled.setTextColor(SSD1306_WHITE);
+
+  // Üst satır
+  oled.setCursor(0, 0);
+  oled.print(humanPresent ? "INSAN: VAR" : "INSAN: YOK");
+  uint32_t now = millis();
+  oled.setCursor(80, 0);
+  if (lastObjectMs && now - lastObjectMs < 1500) oled.print("NESNE x");
+  else oled.printf("%3lupps", (unsigned long)ppsShown);
+
+  // Mesafe halkaları (noktalı) + taban çizgisi
+  for (int ring = 1; ring <= 3; ring++) {
+    float rr = R * ring / 3.0f;
+    for (int d = 0; d <= 180; d += (ring == 3 ? 3 : 6)) {
+      float a = d * PI / 180.0f;
+      oled.drawPixel(CX + lroundf(cosf(a) * rr), CY - lroundf(sinf(a) * rr), SSD1306_WHITE);
+    }
+  }
+  oled.drawFastHLine(CX - R, CY, 2 * R + 1, SSD1306_WHITE);
+  oled.fillCircle(CX, CY, 2, SSD1306_WHITE);
+
+  // Tarama çizgisi
+  int sx, sy; binXY(sweep, R, sx, sy);
+  oled.drawLine(CX, CY, sx, sy, SSD1306_WHITE);
+
+  // Yeni yankı: tarama ışını insanı mesafe halkasında "boyar"
+  if (humanPresent) {
+    echo[sweep] = 255;
+    echoR[sweep] = (uint8_t)(distNorm() * R);
+  }
+  // Yankıları çiz ve söndür
+  for (int b = 0; b < BINS; b++) {
+    if (!echo[b]) continue;
+    int x, y; binXY(b, echoR[b], x, y);
+    if (echo[b] > 170) oled.fillCircle(x, y, 1, SSD1306_WHITE);
+    else if (echo[b] > 60 || (b & 1)) oled.drawPixel(x, y, SSD1306_WHITE);
+    echo[b] = echo[b] > 5 ? echo[b] - 5 : 0;
+  }
+  if (humanPresent) {
+    int px, py; binXY(sweep, distNorm() * R, px, py);
+    drawPerson(px, py);
+  }
+
+  // Tarama hareketi (git-gel)
+  sweep += sweepDir;
+  if (sweep >= BINS - 1 || sweep <= 0) sweepDir = -sweepDir;
+
+  oled.display();
+}
+
+// ---------------- Kurulum ----------------
+static uint8_t targetCh = 1;
+
+static char targetSsid[33] = {0};
+static uint8_t probeFrame[96];
+static int probeLen = 0;
+
+static void promiscNoop(void*, wifi_promiscuous_pkt_type_t) {}
+
+// Çevredeki en güçlü (gizli olmayan) ağı seç
+static bool pickTarget() {
+  int n = WiFi.scanNetworks(false, false);
+  int best = -1;
+  for (int i = 0; i < n; i++) {
+    if (WiFi.SSID(i).isEmpty()) continue;
+    if (best < 0 || WiFi.RSSI(i) > WiFi.RSSI(best)) best = i;
+  }
+  if (best < 0) return false;
+  memcpy(routerMac, WiFi.BSSID(best), 6);
+  targetCh = WiFi.channel(best);
+  strncpy(targetSsid, WiFi.SSID(best).c_str(), 32);
+  targetRssi = WiFi.RSSI(best);
+  WiFi.scanDelete();
+  return true;
+}
+
+// Hedef AP'ye yönelik probe request çerçevesi
+static void buildProbe() {
+  uint8_t me[6]; esp_wifi_get_mac(WIFI_IF_STA, me);
+  uint8_t* f = probeFrame; int k = 0;
+  f[k++] = 0x40; f[k++] = 0x00;            // frame control: probe request
+  f[k++] = 0x00; f[k++] = 0x00;            // duration
+  memcpy(f + k, routerMac, 6); k += 6;     // addr1: hedef AP
+  memcpy(f + k, me, 6); k += 6;            // addr2: biz
+  memcpy(f + k, routerMac, 6); k += 6;     // addr3: BSSID
+  f[k++] = 0x00; f[k++] = 0x00;            // sıra no (sürücü doldurur)
+  int sl = strlen(targetSsid);
+  f[k++] = 0x00; f[k++] = sl; memcpy(f + k, targetSsid, sl); k += sl;   // SSID
+  const uint8_t rates[] = {0x01, 0x08, 0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24};
+  memcpy(f + k, rates, sizeof(rates)); k += sizeof(rates);
+  f[k++] = 0x03; f[k++] = 0x01; f[k++] = targetCh;                       // DS param
+  probeLen = k;
+}
+
+static void probeTask(void*) {
+  for (;;) {
+    esp_wifi_80211_tx(WIFI_IF_STA, probeFrame, probeLen, true);
+    vTaskDelay(pdMS_TO_TICKS(PROBE_INTERVAL_MS));
+  }
+}
+
+static void startSensingRadio() {
+  esp_wifi_set_promiscuous_rx_cb(promiscNoop);
+  wifi_promiscuous_filter_t flt = {};
+  flt.filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT | WIFI_PROMIS_FILTER_MASK_DATA;
+  esp_wifi_set_promiscuous_filter(&flt);
+  esp_wifi_set_promiscuous(true);
+  esp_wifi_set_channel(targetCh, WIFI_SECOND_CHAN_NONE);
+  buildProbe();
+  xTaskCreatePinnedToCore(probeTask, "probe", 3072, nullptr, 2, nullptr, 0);
+}
+
+static void startCsi() {
+  wifi_csi_config_t c = {};
+  c.lltf_en = true;
+  c.htltf_en = false;
+  c.stbc_htltf2_en = false;
+  c.ltf_merge_en = true;
+  c.channel_filter_en = false;
+  c.manu_scale = false;
+  c.shift = 0;
+  ESP_ERROR_CHECK(esp_wifi_set_csi_config(&c));
+  ESP_ERROR_CHECK(esp_wifi_set_csi_rx_cb(csiCb, nullptr));
+  ESP_ERROR_CHECK(esp_wifi_set_csi(true));
+}
+
+static void msg(const char* a, const char* b = "") {
+  oled.clearDisplay(); oled.setTextSize(1); oled.setTextColor(SSD1306_WHITE);
+  oled.setCursor(0, 20); oled.print(a);
+  oled.setCursor(0, 32); oled.print(b);
+  oled.display();
+}
+
+// ---------------- Uygulamaya raporlama (USB seri, satır başına JSON) ----------------
+static void sendHello() {
+  Serial.println("{\"type\":\"hello\",\"dev\":\"WifiRadar\",\"fw\":\"1.1\",\"chip\":\"esp32s3\"}");
+}
+
+static void jsonEsc(const char* in, char* out, size_t n) {
+  size_t k = 0;
+  for (; *in && k + 2 < n; in++) {
+    char c = *in;
+    if (c == '"' || c == '\\') { out[k++] = '\\'; out[k++] = c; }
+    else if ((uint8_t)c >= 0x20) out[k++] = c;
+  }
+  out[k] = 0;
+}
+
+static float distNorm();
+static void sendState() {
+  const char* ph = scanning ? "scan" : phase == SELECT ? "select" : phase == BASELINE ? "baseline" : "run";
+  float cal = phase == RUN ? 1.0f : (float)((phase == SELECT ? phaseCnt : N_SELECT + phaseCnt)) / (N_SELECT + N_BASE);
+  float thr = phase == RUN ? threshold : 0, ratio = phase == RUN ? mvNow / threshold : 0;
+  uint32_t now = millis();
+  bool obj = lastObjectMs && now - lastObjectMs < 1500;
+  char ss[70]; jsonEsc(targetSsid, ss, sizeof(ss));
+  Serial.printf("{\"type\":\"state\",\"phase\":\"%s\",\"cal\":%.3f,\"pps\":%lu,\"mv\":%.4e,\"thr\":%.4e,\"ratio\":%.3f,"
+                "\"human\":%d,\"periodic\":%d,\"obj\":%d,\"dist\":%.3f,\"ssid\":\"%s\",\"ch\":%d,\"rssi\":%d,\"up\":%lu}\n",
+                ph, cal, (unsigned long)ppsShown, mvNow, thr, ratio, humanPresent, periodic, obj,
+                humanPresent ? distNorm() : -1.0f, ss, targetCh, (int)targetRssi, (unsigned long)(now / 1000));
+}
+
+static void handleCommands() {
+  static char line[32]; static int len = 0;
+  while (Serial.available()) {
+    char c = Serial.read();
+    if (c == '\n' || c == '\r') {
+      line[len] = 0;
+      if (!strcmp(line, "hello")) sendHello();
+      else if (!strcmp(line, "recal")) { resetCalib(); memset(echo, 0, sizeof(echo)); }
+      else if (!strcmp(line, "rescan")) { msg("Kaynak ag", "yeniden seciliyor"); delay(300); ESP.restart(); }
+      len = 0;
+    } else if (len < 31) line[len++] = c;
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  Serial.setTxTimeoutMs(0);   // USB kablosu yokken bloklanmasin
+  pinMode(RECAL_PIN, INPUT_PULLUP);
+  Wire.begin(PIN_SDA, PIN_SCL, 400000);
+  if (!oled.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR)) {
+    oledOk = false;
+  }
+  csiQ = xQueueCreate(128, sizeof(CsiPkt));
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
+  WiFi.disconnect();
+  msg("WiFi yayini araniyor", "(baglanmadan)");
+  sendHello();
+  while (!pickTarget()) { msg("Yakinda WiFi yok", "5 sn sonra tekrar"); delay(5000); }
+  scanning = false;
+  sendHello();
+  msg("Kaynak:", targetSsid);
+  delay(800);
+  startCsi();
+  startSensingRadio();
+  resetCalib();
+}
+
+void loop() {
+  CsiPkt p;
+  while (xQueueReceive(csiQ, &p, 0) == pdTRUE) processPacket(p);
+  updateClassifier();
+  handleCommands();
+  static uint32_t lastState = 0;
+  if (millis() - lastState >= 100) { lastState = millis(); sendState(); }
+
+  static uint32_t lastPps = 0, lastCnt = 0;
+  uint32_t now = millis();
+  if (now - lastPps >= 1000) {
+    ppsShown = pktCount - lastCnt; lastCnt = pktCount; lastPps = now;
+
+  }
+
+  // BOOT'a 1 sn basılı -> yeniden kalibrasyon
+  // BOOT: 1-6 sn basılı tutup bırak -> yeniden kalibrasyon; 6 sn+ -> kaynak ağı yeniden seç
+  static uint32_t pressT = 0;
+  if (digitalRead(RECAL_PIN) == LOW) {
+    if (!pressT) pressT = now;
+    if (now - pressT > 6000) { msg("Kaynak ag", "yeniden seciliyor"); delay(1000); ESP.restart(); }
+  } else {
+    if (pressT && now - pressT > 1000) { resetCalib(); memset(echo, 0, sizeof(echo)); }
+    pressT = 0;
+  }
+
+  static uint32_t lastDraw = 0;
+  if (now - lastDraw >= 50) {
+    lastDraw = now;
+    if (phase == RUN) drawRadar(); else drawCalib();
+  }
+  delay(1);
+}
