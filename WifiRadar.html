@@ -1589,7 +1589,10 @@ class OledMirror {
     }
     if (s.phase === 'scan') { this.text('WiFi yayini araniyor', 0, 20); this.text('(baglanmadan)', 0, 32); return; }
     if (s.phase !== 'run') {
-      this.text('KALIBRASYON', 0, 0); this.text('Hareket etme ya da', 0, 14); this.text('odadan cik...', 0, 24);
+      this.text('KALIBRASYON', 0, 0);
+      this.text('Ag: ' + String(s.ssid || '').slice(0, 17), 0, 11);
+      this.text('ch' + (s.ch | 0) + ' ' + (s.rssi | 0) + 'dBm tx' + Math.round(s.tx || 0), 0, 21);
+      this.text('Hareket etme...', 0, 31);
       g.strokeStyle = '#d6f0ff'; g.lineWidth = 1; g.strokeRect(0.5, 40.5, 127, 9);
       g.fillRect(2, 42, Math.round(124 * (s.cal || 0)), 6);
       this.text((s.pps | 0) + ' pkt/sn', 0, 54); if ((s.pps | 0) < 20) this.text('az paket!', 72, 54);

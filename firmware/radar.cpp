@@ -20,7 +20,7 @@
     OLED VCC -> 3V3
     OLED SCL -> GPIO13
     OLED SDA -> GPIO12
-  BOOT: 1-6 sn basılı tutup bırak -> yeniden kalibrasyon; 6 sn+ -> kaynak ağı yeniden seç.
+  BOOT: bas-birak -> en yakin WiFi yayinini (or. telefon hotspot) kaynak secip yeniden kalibre et.
 */
 
 #include <Arduino.h>
@@ -78,6 +78,8 @@ struct CsiPkt { uint8_t amp[N_SC]; };
 static QueueHandle_t csiQ;
 static uint8_t routerMac[6];
 static volatile uint32_t pktCount = 0;
+static uint8_t targetCh = 1;
+static char targetSsid[33] = {0};
 static volatile float dieTemp = NAN;   // cip sicakligi (termal gorev yazar)
 static uint32_t ppsShown = 0;
 static volatile int txQ = TX_POWER_QDBM;   // anlik verici gucu (0.25 dBm)
@@ -292,8 +294,10 @@ static void drawCalib() {
   oled.clearDisplay();
   oled.setTextSize(1); oled.setTextColor(SSD1306_WHITE);
   oled.setCursor(0, 0);  oled.print("KALIBRASYON");
-  oled.setCursor(0, 14); oled.print("Hareket etme ya da");
-  oled.setCursor(0, 24); oled.print("odadan cik...");
+  char ss[18]; strncpy(ss, targetSsid, 17); ss[17] = 0;     // ekrana sigsin (21 karakter/satir)
+  oled.setCursor(0, 11); oled.printf("Ag: %s", ss);
+  oled.setCursor(0, 21); oled.printf("ch%d %ddBm tx%.0f", targetCh, (int)targetRssi, txQ / 4.0f);
+  oled.setCursor(0, 31); oled.print("Hareket etme...");
   int total = N_SELECT + N_BASE;
   int done = (phase == SELECT) ? phaseCnt : N_SELECT + phaseCnt;
   oled.drawRect(0, 40, 128, 10, SSD1306_WHITE);
@@ -357,9 +361,7 @@ static void drawRadar() {
 }
 
 // ---------------- Kurulum ----------------
-static uint8_t targetCh = 1;
 
-static char targetSsid[33] = {0};
 static uint8_t probeFrame[96];
 static int probeLen = 0;
 
@@ -638,7 +640,7 @@ static void drawThermal() {
 
 // ---------------- Uygulamaya raporlama (USB seri, satır başına JSON) ----------------
 static void sendHello() {
-  Serial.println("{\"type\":\"hello\",\"dev\":\"WifiRadar\",\"fw\":\"1.4\",\"chip\":\"esp32s3\"}");
+  Serial.println("{\"type\":\"hello\",\"dev\":\"WifiRadar\",\"fw\":\"1.5\",\"chip\":\"esp32s3\"}");
 }
 
 static void jsonEsc(const char* in, char* out, size_t n) {
@@ -772,14 +774,18 @@ void loop() {
 
   }
 
-  // BOOT'a 1 sn basılı -> yeniden kalibrasyon
-  // BOOT: 1-6 sn basılı tutup bırak -> yeniden kalibrasyon; 6 sn+ -> kaynak ağı yeniden seç
+  // BOOT tusu: basip birak -> kalibrasyonu iptal et, EN YAKIN (en guclu) yayini ara, onunla kalibre et
+  // (telefon/bilgisayar hotspot'unu karta yakin acip bu tusa basman yeterli)
   static uint32_t pressT = 0;
   if (digitalRead(RECAL_PIN) == LOW) {
     if (!pressT) pressT = now;
-    if (now - pressT > 6000) { clearSavedCalib(); msg("Kaynak ag", "yeniden seciliyor"); delay(1000); ESP.restart(); }
   } else {
-    if (pressT && now - pressT > 1000) { resetCalib(); memset(echo, 0, sizeof(echo)); }
+    if (pressT && now - pressT > 80) {          // 80 ms parazit filtresi
+      clearSavedCalib();
+      msg("En yakin kaynak", "araniyor...");
+      delay(700);
+      ESP.restart();
+    }
     pressT = 0;
   }
 
