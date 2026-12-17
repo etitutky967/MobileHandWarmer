@@ -41,11 +41,13 @@
 #define PIN_SCL 13
 #define OLED_ADDR 0x3C        // bazı modüller 0x3D
 
-#define PROBE_INTERVAL_MS 20  // ~50 yoklama/sn
+#define PROBE_INTERVAL_MS 33  // ~30 yoklama/sn (isi icin 50 -> 30)
+#define TX_POWER_QDBM 44      // verici gucu, 0.25 dBm birimi: 44 = 11 dBm (varsayilan ~20 dBm)
+#define CPU_MHZ 160           // 240 -> 160 MHz, hesap yuku icin yeterli
 #define MV_WINDOW 50          // hareketli varyans penceresi (paket)
 #define THRESH_K 2.5f         // eşik çarpanı (yanlış alarm çoksa 3.0 yap)
 #define HOLD_MS 4000          // son insan hareketinden sonra "VAR" kalma süresi
-#define MIN_MOTION_PKTS 12    // kısa sıçramaları yok saymak için ardışık paket
+#define MIN_MOTION_PKTS 8     // kısa sıçramaları yok saymak için ardışık paket (~0.2 sn)
 #define PERIODIC_LIMIT 0.60f  // otokorelasyon tepe eşiği (nesne)
 // ----------------------------------------------------
 
@@ -87,7 +89,7 @@ static void csiCb(void*, wifi_csi_info_t* info) {
 // ---------- Sinyal işleme durumu ----------
 enum Phase { SELECT, BASELINE, RUN };
 static Phase phase = SELECT;
-static const int N_SELECT = 250, N_BASE = 600;
+static const int N_SELECT = 200, N_BASE = 450;
 static int phaseCnt = 0;
 static double scSum[N_SC], scSq[N_SC];
 static uint8_t sel[N_SEL];
@@ -225,7 +227,7 @@ static void updateClassifier() {
   if (now - lastPeriodicCheck >= 250) {
     lastPeriodicCheck = now;
     bool active = mvNow > threshold;
-    float pk = (active && ppsShown >= 30) ? periodicityPeak() : 0;
+    float pk = (active && ppsShown >= 25) ? periodicityPeak() : 0;
     periodicHits = (active && pk > PERIODIC_LIMIT) ? min(periodicHits + 1, 4) : max(periodicHits - 1, 0);
     periodic = periodicHits >= 2;
   }
@@ -422,7 +424,7 @@ static void msg(const char* a, const char* b = "") {
 
 // ---------------- Uygulamaya raporlama (USB seri, satır başına JSON) ----------------
 static void sendHello() {
-  Serial.println("{\"type\":\"hello\",\"dev\":\"WifiRadar\",\"fw\":\"1.1\",\"chip\":\"esp32s3\"}");
+  Serial.println("{\"type\":\"hello\",\"dev\":\"WifiRadar\",\"fw\":\"1.2\",\"chip\":\"esp32s3\"}");
 }
 
 static void jsonEsc(const char* in, char* out, size_t n) {
@@ -464,6 +466,7 @@ static void handleCommands() {
 }
 
 void setup() {
+  setCpuFrequencyMhz(CPU_MHZ);
   Serial.begin(115200);
   Serial.setTxTimeoutMs(0);   // USB kablosu yokken bloklanmasin
   pinMode(RECAL_PIN, INPUT_PULLUP);
@@ -484,6 +487,7 @@ void setup() {
   delay(800);
   startCsi();
   startSensingRadio();
+  esp_wifi_set_max_tx_power(TX_POWER_QDBM);
   resetCalib();
 }
 
@@ -514,9 +518,9 @@ void loop() {
   }
 
   static uint32_t lastDraw = 0;
-  if (now - lastDraw >= 50) {
+  if (now - lastDraw >= 100) {   // OLED 10 kare/sn
     lastDraw = now;
     if (phase == RUN) drawRadar(); else drawCalib();
   }
-  delay(1);
+  delay(5);   // bosta islemciyi uyut; CSI kuyrugu bu sure icin fazlasiyla buyuk
 }
