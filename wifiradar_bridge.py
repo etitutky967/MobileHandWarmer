@@ -103,6 +103,29 @@ def probe_ports():
     return None
 
 
+_last_state_log = [0.0, None]
+
+
+def log_device_line(text):
+    """Cihazin hello/olay satirlarini ve 5 sn'de bir durum ozetini bridge.log'a yaz."""
+    try:
+        m = json.loads(text)
+    except Exception:
+        return
+    t = m.get("type")
+    if t in ("hello", "event"):
+        log("ESP: " + text)
+    elif t == "state":
+        th = m.get("thermal")
+        now = time.time()
+        if now - _last_state_log[0] >= 5 or th != _last_state_log[1]:
+            _last_state_log[0] = now
+            _last_state_log[1] = th
+            log("durum: faz=%s sicaklik=%s termal=%s neden=%s pps=%s tx=%s kaynak=%s rssi=%s" % (
+                m.get("phase"), m.get("temp"), th, m.get("treason"), m.get("pps"),
+                m.get("tx"), m.get("ssid"), m.get("rssi")))
+
+
 def serial_worker():
     global ser
     while True:
@@ -138,6 +161,7 @@ def serial_worker():
                     text = line.decode("utf-8", "replace").strip()
                     if text:
                         broadcast("line", text)
+                        log_device_line(text)
                 if len(buf) > 8192:
                     buf = b""
         except Exception:

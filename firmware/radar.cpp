@@ -53,6 +53,8 @@
 // ---- Termal koruma (cip ici sicaklik sensoru, die sicakligi) ----
 #define T_WARN    70.0f       // uyari (OLED'de SICAK)
 #define T_TRIP    80.0f       // WiFi algilamayi kapat
+#define T_STAGE2  88.0f       // kademe 2: USB seri de kesilir, CPU 80 MHz, sadece OLED
+#define T_STAGE3  95.0f       // kademe 3: cip tamamen kapanir (deep sleep, uyanma yok)
 #define T_RESUME  65.0f       // bunun altina inip...
 #define T_RESUME_HOLD_MS 30000 // ...30 sn kalinca algilamaya don
 #define WDT_TIMEOUT_MS 5000   // termal gorev ya da ana dongu donarsa donanim bekcisi resetler
@@ -556,9 +558,20 @@ static void radioStartLocked() {
   needRecal = true;   // ortam ve isi degisti: yeniden kalibre et
 }
 
+static volatile uint8_t thermalStage = 0;      // 0 normal, 1 RF kapali, 2 RF+USB kapali, 3 cip kapatiliyor
+static volatile bool stage2Pending = false, stage2Undo = false, shutdownReq = false;
+static volatile bool usbOff = false;
+
 static void thermalTask(void*) {
   esp_task_wdt_add(NULL);
   int errs = 0;
+  static float histT[40];          // son 20 sn (0.5 sn araliklarla)
+  int hN = 0, hI = 0;
+  uint32_t stageMs = 0;
+  auto riseOver = [&](int n) -> float {          // son n ornekteki artis
+    if (hN <= n || isnan(dieTemp)) return 0;
+    return dieTemp - histT[(hI - 1 - n + 40 * 2) % 40];
+  };
   for (;;) {
     esp_task_wdt_reset();
     float t;
@@ -566,30 +579,58 @@ static void thermalTask(void*) {
       errs = 0;
       if (simHotUntil && (int32_t)(simHotUntil - millis()) > 0) t = T_TRIP + 5.0f;   // test
       dieTemp = t;
+      histT[hI] = t; hI = (hI + 1) % 40; if (hN < 40) hN++;
     }
-    else if (errs < 100) errs++;
+    else if (errs < 1000) errs++;
     bool sensorBad = errs >= 3;
     bool hot = sensorBad || (!isnan(dieTemp) && dieTemp >= T_TRIP);
+    float T = isnan(dieTemp) ? 0 : dieTemp;
+    uint32_t now = millis();
+
+    // ---- Kademe 3: cipi tamamen kapat (her kademeden dogrudan gelinebilir) ----
+    if (T >= T_STAGE3 || errs >= 20 ||
+        (thermalStage == 2 && now - stageMs >= 15000 && riseOver(30) >= 2.0f)) {
+      thermalTrip = true;
+      thermalStage = 3;
+      probeEnabled = false;
+      esp_wifi_set_csi(false); esp_wifi_stop(); radioOn = false;
+      shutdownReq = true;                        // ana dongu OLED'e yazip uyusun
+      for (int i = 0; i < 10; i++) { esp_task_wdt_reset(); vTaskDelay(pdMS_TO_TICKS(100)); }
+      // ana dongu 1 sn icinde yapamadiysa (takildiysa) burada kapat
+      esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+      esp_deep_sleep_start();
+    }
 
     if (!thermalTrip && hot) {
+      // ---- Kademe 1: WiFi ile ilgili her sey kapanir ----
       thermalReason = sensorBad ? 2 : 1;
       thermalTrip = true;               // once bayrak: diger gorevler hemen geri cekilir
+      thermalStage = 1;
+      stageMs = now;
       if (xSemaphoreTake(radioMtx, pdMS_TO_TICKS(2000)) == pdTRUE) {
         if (radioOn) radioStopLocked();
         xSemaphoreGive(radioMtx);
       } else {
-        // kilit alinamadi: yine de RF'i durdur (bayrak zaten set, probe gondermiyor)
+        probeEnabled = false;
         esp_wifi_set_csi(false); esp_wifi_stop(); radioOn = false;
       }
       coolSinceMs = 0;
       pendingThermalEv = 1;
     } else if (thermalTrip) {
+      // ---- Kademe 2: RF kapaliyken hala isiniyorsa USB seriyi de kes ----
+      if (thermalStage == 1 && (T >= T_STAGE2 || (now - stageMs >= 10000 && riseOver(20) >= 3.0f))) {
+        thermalStage = 2;
+        stageMs = now;
+        stage2Pending = true;
+      }
       if (!sensorBad && !isnan(dieTemp) && dieTemp < T_RESUME) {
         if (!coolSinceMs) coolSinceMs = millis() | 1;
         if (millis() - coolSinceMs >= T_RESUME_HOLD_MS) {
           if (xSemaphoreTake(radioMtx, pdMS_TO_TICKS(2000)) == pdTRUE) {
+            if (thermalStage == 2) stage2Undo = true;
             if (sensingReady && !radioOn) radioStartLocked();
             thermalTrip = false;
+            thermalStage = 0;
             thermalReason = 0;
             coolSinceMs = 0;
             pendingThermalEv = 2;
@@ -602,6 +643,35 @@ static void thermalTask(void*) {
     }
     vTaskDelay(pdMS_TO_TICKS(500));
   }
+}
+
+// Kademe 3: OLED'e kalici mesaj yaz, kaydi tut, cipi uyandirma kaynagi olmadan uyut.
+// SSD1306 kendi bellegindeki goruntuyu gostermeye devam eder.
+static void doThermalShutdown() {
+  float t = isnan(dieTemp) ? -1 : (float)dieTemp;
+  if (!usbOff) {
+    Serial.printf("{\"type\":\"event\",\"ev\":\"thermal_poweroff\",\"temp\":%.1f}\n", t);
+    Serial.flush();
+  }
+  Preferences pr;
+  if (pr.begin("wrtherm", false)) { pr.putFloat("t", t); pr.putUInt("n", pr.getUInt("n", 0) + 1); pr.end(); }
+  if (oledOk) {
+    oled.invertDisplay(false);
+    oled.clearDisplay();
+    oled.setTextColor(SSD1306_WHITE);
+    oled.setTextSize(2);
+    oled.setCursor(10, 0);  oled.print("TERMAL");
+    oled.setCursor(4, 17);  oled.print("KAPATMA");
+    oled.setTextSize(1);
+    oled.setCursor(0, 36);
+    if (t > 0) oled.printf("Cip kapatildi %.0f C", t); else oled.print("Cip kapatildi (sensor)");
+    oled.setCursor(0, 46); oled.print("USB'yi cikar, sogusun");
+    oled.setCursor(0, 56); oled.print("Acmak: RST / tak-cikar");
+    oled.display();
+  }
+  delay(50);
+  esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+  esp_deep_sleep_start();
 }
 
 static void thermalInit() {
@@ -630,7 +700,7 @@ static void drawThermal() {
   oled.setCursor(0, 36);
   if (thermalReason == 2) oled.print("Sensor okunamadi!");
   else oled.printf("Cip: %.1f C (>%.0f)", (float)dieTemp, T_TRIP);
-  oled.setCursor(0, 46); oled.print("WiFi algilama kapali");
+  oled.setCursor(0, 46); oled.print(thermalStage >= 2 ? "K2: WiFi+USB kapali" : "K1: WiFi kapali");
   oled.setCursor(0, 56);
   if (coolSinceMs) oled.printf("Soguyor... %lus", (unsigned long)((millis() - coolSinceMs) / 1000));
   else oled.printf("Devam: <%.0f C, 30 sn", T_RESUME);
@@ -640,7 +710,7 @@ static void drawThermal() {
 
 // ---------------- Uygulamaya raporlama (USB seri, satır başına JSON) ----------------
 static void sendHello() {
-  Serial.println("{\"type\":\"hello\",\"dev\":\"WifiRadar\",\"fw\":\"1.5\",\"chip\":\"esp32s3\"}");
+  Serial.println("{\"type\":\"hello\",\"dev\":\"WifiRadar\",\"fw\":\"1.6\",\"chip\":\"esp32s3\"}");
 }
 
 static void jsonEsc(const char* in, char* out, size_t n) {
@@ -663,11 +733,11 @@ static void sendState() {
   char ss[70]; jsonEsc(targetSsid, ss, sizeof(ss));
   Serial.printf("{\"type\":\"state\",\"phase\":\"%s\",\"cal\":%.3f,\"pps\":%lu,\"mv\":%.4e,\"thr\":%.4e,\"ratio\":%.3f,"
                 "\"human\":%d,\"periodic\":%d,\"obj\":%d,\"dist\":%.3f,\"ssid\":\"%s\",\"ch\":%d,\"rssi\":%d,\"up\":%lu,"
-                "\"temp\":%.1f,\"thermal\":%d,\"treason\":%d,\"tcool\":%lu,\"tx\":%.1f,\"saved\":%d}\n",
+                "\"temp\":%.1f,\"thermal\":%d,\"treason\":%d,\"tcool\":%lu,\"tx\":%.1f,\"saved\":%d,\"tstage\":%d}\n",
                 ph, cal, (unsigned long)ppsShown, mvNow, thr, ratio, humanPresent, periodic, obj,
                 humanPresent ? distNorm() : -1.0f, ss, targetCh, (int)targetRssi, (unsigned long)(now / 1000),
                 isnan(dieTemp) ? -1.0f : (float)dieTemp, thermalTrip ? 1 : 0, (int)thermalReason,
-                coolSinceMs ? (unsigned long)((now - coolSinceMs) / 1000) : 0UL, txQ / 4.0f, hasSaved ? 1 : 0);
+                coolSinceMs ? (unsigned long)((now - coolSinceMs) / 1000) : 0UL, txQ / 4.0f, hasSaved ? 1 : 0, (int)thermalStage);
 }
 
 static void handleCommands() {
@@ -697,15 +767,29 @@ void setup() {
   }
   csiQ = xQueueCreate(128, sizeof(CsiPkt));
   thermalInit();                          // WiFi'den ONCE: sicaksa radyo hic acilmaz
+  {
+    Preferences pr;
+    if (pr.begin("wrtherm", false)) {
+      float lt = pr.getFloat("t", NAN);
+      if (!isnan(lt)) {
+        Serial.printf("{\"type\":\"event\",\"ev\":\"thermal_last_poweroff\",\"temp\":%.1f}\n", lt);
+        char b2[24]; snprintf(b2, sizeof(b2), "%.0f C'de kapanmisti", lt);
+        msg("ONCEKI TERMAL KAPATMA", b2);
+        pr.remove("t");
+        for (int i = 0; i < 30; i++) delay(100);
+      }
+      pr.end();
+    }
+  }
   sendHello();
-  while (thermalTrip) { drawThermal(); sendState(); delay(100); }
+  while (thermalTrip) { if (shutdownReq) doThermalShutdown(); drawThermal(); sendState(); delay(100); }
   WiFi.mode(WIFI_STA);
   radioOn = true;
   WiFi.setSleep(false);
   WiFi.disconnect();
   msg("WiFi yayini araniyor", "(baglanmadan)");
   for (;;) {
-    while (thermalTrip) { drawThermal(); sendState(); delay(100); }
+    while (thermalTrip) { if (shutdownReq) doThermalShutdown(); drawThermal(); sendState(); delay(100); }
     if (!radioOn) { esp_wifi_start(); radioOn = true; }
     if (loadSavedTarget()) break;           // odada daha once kalibre edildiyse ayni agi kullan
     if (pickTarget()) break;
@@ -735,7 +819,25 @@ void loop() {
   if (!wdtAdded) { esp_task_wdt_add(NULL); wdtAdded = true; }
   esp_task_wdt_reset();
 
-  if (pendingThermalEv) {
+  if (shutdownReq) doThermalShutdown();       // geri donmez
+  if (stage2Pending) {
+    stage2Pending = false;
+    Serial.printf("{\"type\":\"event\",\"ev\":\"thermal_stage2\",\"temp\":%.1f}\n", (float)dieTemp);
+    Serial.flush();
+    delay(20);
+    usbOff = true;
+    Serial.end();
+    setCpuFrequencyMhz(80);
+  }
+  if (stage2Undo) {
+    stage2Undo = false;
+    setCpuFrequencyMhz(CPU_MHZ);
+    Serial.begin(115200);
+    Serial.setTxTimeoutMs(0);
+    usbOff = false;
+  }
+
+  if (pendingThermalEv && !usbOff) {
     uint8_t e = pendingThermalEv; pendingThermalEv = 0;
     if (e == 1) Serial.printf("{\"type\":\"event\",\"ev\":\"thermal_shutdown\",\"temp\":%.1f,\"reason\":%d}\n", (float)dieTemp, (int)thermalReason);
     else Serial.printf("{\"type\":\"event\",\"ev\":\"thermal_resume\",\"temp\":%.1f}\n", (float)dieTemp);
@@ -751,9 +853,11 @@ void loop() {
     while (xQueueReceive(csiQ, &p, 0) == pdTRUE) processPacket(p);
     updateClassifier();
   }
-  handleCommands();
-  static uint32_t lastState = 0;
-  if (millis() - lastState >= 100) { lastState = millis(); sendState(); }
+  if (!usbOff) {
+    handleCommands();
+    static uint32_t lastState = 0;
+    if (millis() - lastState >= 100) { lastState = millis(); sendState(); }
+  }
 
   static uint32_t lastPps = 0, lastCnt = 0;
   uint32_t now = millis();

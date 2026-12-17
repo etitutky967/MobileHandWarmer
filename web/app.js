@@ -36,6 +36,9 @@
     human_out: ['İnsan çıktı', 'ev-out'],
     calibrated: ['Kalibrasyon bitti', 'ev-cal'],
     calibration_loaded: ['Kayıtlı kalibrasyon yüklendi', 'ev-cal'],
+    thermal_stage2: ['Termal kademe 2: USB kesildi', 'ev-out'],
+    thermal_poweroff: ['Termal kademe 3: çip kapatıldı', 'ev-out'],
+    thermal_last_poweroff: ['Önceki açılışta termal kapatma olmuş', 'ev-out'],
     thermal_shutdown: ['Termal koruma: algılama kapatıldı', 'ev-out'],
     thermal_resume: ['Soğudu: algılama devam ediyor', 'ev-cal'],
     object: ['Nesne filtrelendi', 'ev-obj']
@@ -355,7 +358,7 @@
     $('thermal').hidden = !on;
     if (on) {
       $('thermalText').textContent = (s.treason === 2 ? 'Sıcaklık sensörü okunamadı (güvenli mod). ' : 'Çip ' + (t > 0 ? t.toFixed(1) : '?') + ' °C. ')
-        + 'WiFi algılama kapatıldı. ' + (s.tcool ? 'Soğuyor: ' + s.tcool + '/30 sn (65 °C altı).' : '65 °C altına inip 30 sn kalınca devam edecek.');
+        + (s.tstage >= 2 ? 'Kademe 2: WiFi ve USB kesildi. ' : 'Kademe 1: WiFi kapatıldı. ') + (s.tcool ? 'Soğuyor: ' + s.tcool + '/30 sn (65 °C altı).' : '65 °C altına inip 30 sn kalınca devam edecek.');
     }
   }
 
